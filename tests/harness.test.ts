@@ -157,6 +157,46 @@ test('replay detects changed assertion data with the same failing test name', as
     .replace(/(    at .*?)node:internal/g, '$1runtime')), null);
 });
 
+test('replay ignores Node TAP runtime fields but preserves assertion details at either indentation', async () => {
+  const run = await readRun('runs/ast-lsp-v2.json');
+  const task = run.tasks.find(({ passed }) => !passed)!;
+  const turn = task.turns.at(-1)!;
+  const recording = (output: string) => ({
+    ...run, tasks: [{ ...task, turns: [...task.turns.slice(0, -1), { ...turn, output }] }],
+  });
+  const output = [
+    'TAP version 13',
+    'not ok 1 - checks result',
+    '  ---',
+    '  duration_ms: 1.5',
+    "  type: 'test'",
+    "  location: '/tmp/workspace-a/main.test.mjs:4:1'",
+    '  error: |-',
+    '    different values',
+    '  expected: 3',
+    '  actual:',
+    "    location: 'unexpected value'",
+    '  stack: |-',
+    '    at TestContext.run (/tmp/workspace-a/main.test.mjs:7:10)',
+    '  ...',
+    '1..1',
+    '# tests 1',
+    '# pass 0',
+    '# fail 1',
+  ].join('\n');
+  const runtimeOnly = output.replace('1.5', '300').replace("'test'", "'suite'")
+    .replaceAll('workspace-a', 'workspace-b').replace('TestContext.run', 'TestContext.other');
+  const deeperIndent = (tap: string) => tap.replace(/^  (?!---$|\.\.\.$)(?=\S|  )/gm, '    ');
+  for (const format of [(tap: string) => tap, deeperIndent]) {
+    const firstDivergence = (other: string) =>
+      diffRuns(recording(format(output)), recording(format(other))).tasks[0].firstDivergence;
+    assert.equal(firstDivergence(runtimeOnly), null);
+    assert.equal(firstDivergence(runtimeOnly.replace('unexpected value', 'other actual value')), turn.step);
+    assert.equal(firstDivergence(runtimeOnly.replace('expected: 3', 'expected: 4')), turn.step);
+    assert.equal(firstDivergence(runtimeOnly.replace('different values', 'different error')), turn.step);
+  }
+});
+
 test('equivalent reruns ignore runtime noise; invalid selections and provider actions are rejected', async () => {
   const selection = { taskIds: ['lru-ttl-cache'] };
   const a = await runEval('baseline-grep-v1', selection);
