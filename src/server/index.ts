@@ -118,6 +118,10 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
       }
       if (path.startsWith('/api/')) throw new RequestError(404, 'Endpoint not found');
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new RequestError(405, 'Method not allowed');
+      if (path === '/favicon.ico') {
+        res.writeHead(204);
+        return res.end();
+      }
       const file = resolve(web, '.' + (path === '/' ? '/index.html' : path));
       if (!file.startsWith(web + sep) || !Object.hasOwn(mime, extname(file))) throw new RequestError(404, 'File not found');
       let content;
