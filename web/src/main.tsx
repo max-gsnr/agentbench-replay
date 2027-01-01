@@ -146,9 +146,10 @@ function App() {
   useEffect(() => {
     if (view !== 'trace' || max === 0) return;
     const keydown = (event: KeyboardEvent) => {
+      const { target } = event;
       if (event.altKey || event.metaKey || event.ctrlKey ||
-          (event.target instanceof HTMLElement && (event.target.isContentEditable ||
-          ['INPUT', 'SELECT', 'TEXTAREA'].includes(event.target.tagName)))) return;
+          (target instanceof HTMLElement && (target.isContentEditable || target.closest('.patch, pre') ||
+          ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)))) return;
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       setPlaying(false);
