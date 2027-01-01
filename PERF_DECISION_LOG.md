@@ -4,9 +4,38 @@
 
 ## Goal and result
 
-Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×**. Iteration 3 reached **3.19×** end-to-end versus baseline. These are elapsed-time measurements, not CPU, energy, or memory savings.
+Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×**. Iteration 4 reached **13.41×** end-to-end versus baseline. These are elapsed-time measurements, not CPU, energy, or memory savings.
 
 ## Before and after
+
+### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
+
+Node **24.24.0**, Linux **6.8.0-1060-aws**, Intel Xeon, four available CPUs. Run `npm run bench` for the retained path and `AGENTBENCH_WORKER_TYPESCRIPT=1 npm run bench` for the identical harness with TypeScript loaded in the AST-resolver worker. The five-sample wall-time medians were **152.534847 ms** and **560.606721 ms**, respectively (**3.68×**); summed test turns fell from **686 ms** to **254 ms**. The edited AST-resolver fresh-worker probe fell from **293.732876 ms** to **54.831267 ms** (**5.36×**). The pre-edit checkout measured **682.576700 ms** wall and **281.599001 ms** for the edited AST-resolver worker. Historical and toggle runs are separate samples, not paired confidence intervals; changes in untouched endpoints are not attributed to this optimization.
+
+| Operation (median ms) | Baseline | Iteration 1 | Iteration 2 | Iteration 3 | Iteration 4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Both scripted 8-task suites | 2045.530170 | 1159.342276 | 738.127342 | 641.251564 | **152.534847** |
+| Diff of bundled runs | 0.019294456 | 0.004599892 | 0.006326640 | 0.004562040 | 0.004865556 |
+| Store: list | 0.618233300 | 0.093601550 | 0.080374400 | 0.093611000 | 0.084074700 |
+| Store: get | 0.270410750 | 0.026116550 | 0.025824850 | 0.032268200 | 0.028273100 |
+| HTTP: GET /api/runs | 2.060166050 | 0.933998500 | 0.860148600 | 1.045663400 | 0.820371550 |
+| HTTP: GET /api/diff | 1.232783800 | 1.018515050 | 0.610714000 | 0.687161750 | 0.497211950 |
+| HTTP: GET /api/runs/:id | 1.094377500 | 0.759754800 | 0.672212000 | 0.623149000 | 0.557460100 |
+| HTTP: GET /favicon.svg | 0.555908900 | 0.481411350 | 0.372955950 | 0.363993100 | 0.377131050 |
+
+**Worker profile.** The entry was already plain JavaScript with `execArgv: []` before Iteration 4; the probe asserts empty worker flags and supplies an empty worker environment, so the parent’s `tsx` loader is not initialized there. The fixture itself imports TypeScript. The instrumented variants use 11 fresh workers each in rotating order after one warmup per variant. Timings split worker startup (construction to first timed entry statement), cache setup, Node test API/reporter imports, explicit TypeScript import, then real test/report execution. Importing TypeScript early lets us measure it separately; this probe is not the same as the uninstrumented tool above. Independent phase medians need not add to the wall median, which includes worker exit.
+
+| Profile variant (median ms) | Startup | Cache setup | Reporter | TypeScript import | Tests + reporter output | Total wall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original, no cache | 33.841036 | 0.003116 | 5.394591 | 228.936740 | 18.309809 | 291.348499 |
+| Warm Node compile cache | 29.572835 | 0.304168 | 5.960324 | 132.777794 | 16.961875 | 189.346230 |
+| Precomputed fixture inputs, no TypeScript in worker | 31.846660 | 0.002767 | 4.738667 | 0.001136 | 12.457163 | 54.556503 |
+
+| Decision and goal | Problem and reason | Potential problems and fixes |
+| --- | --- | --- |
+| Try Node’s worker-side compile cache to reuse compiler bytecode across fresh workers | A cold cache seeding worker took **287.073866 ms**. The warm cache helped (**291.348499 → 189.346230 ms**, **1.54×**) but still executed TypeScript in each isolate. It lost to eliminating that initialization and was not retained. The cache was seeded and used only in the benchmark’s temporary directory; no application cache or runtime-specific startup snapshot is shipped. | Runtime-version and disk-cache dependence and no elimination of module evaluation. Use a fresh cache per benchmark; production takes the faster no-cache path. A startup snapshot was not needed to test the requested cache-or-snapshot approach. |
+| Try precompiling the AST resolver’s literal inputs with TypeScript on the parent | Precomputing both import lists took **0.027406 ms** in the warm parent; the edited fixture with these precomputed inputs passed at **54.556503 ms**. This demonstrates the cost of removing the worker import. The benchmark-only lookup rejects unrecognized input rather than silently giving a wrong answer. | A fixed input table specializes behavior to the test cases and could hide bugs or go stale when tests change. Do not ship it in the runner. |
+| Prepare a separate ESM copy of the audited AST resolver, using a parser bridge to the existing parent-side TypeScript instance | Keep the edited resolver and genuine native Node test runner. Transform only the exact known parser expression, not the task’s candidate-selection logic, and use real TypeScript for every source string, not a precomputed answer table. The worker creates its result array in its own realm. Results above show **5.36×** on the edited resolver. | A source/test mismatch never opts in; a parser-expression mismatch or the worker opt-out keeps direct worker loading. Staged files are separate from the traced workspace sources and are removed after the worker exits. The private channel exists only for this audited test and closes on exit or timeout; parser errors are reported to the test. The parser parses only short trusted inputs on the parent and is not itself a terminable boundary. Arbitrary code still uses the permission-limited subprocess, and `AGENTBENCH_SUBPROCESS_TESTS=1` uses untouched files and native output. Regression coverage includes verified fixture outcomes and TAP counts, empty/nonempty parser returns, parser errors, and the existing worker hang/crash tests. |
 
 ### Iteration 3 (pre-started, single-use native ESM workers)
 
@@ -99,13 +128,13 @@ To measure a fresh baseline on the same machine, create a separate worktree at `
 
 ## Per-hot-spot closure
 
-These are measured costs and constraints of the retained design, not proofs of physical minima. Parallel turn totals overlap. A 100× result would require **20.455302 ms** for both suites, versus the measured **641.251564 ms**.
+These are measured costs and constraints of the retained design, not proofs of physical minima. A 100× result would require **20.455302 ms** for both suites, versus the measured **152.534847 ms**. Shares below use that measured wall time as the denominator. Summed turn time and isolated probe estimates overlap under parallelism; they are not fractions of the measured critical path or guaranteed savings.
 
-| Hot spot | Iteration 3 measured cost | Attempt and result | Remaining constraint / next valid experiment |
+| Hot spot | Iteration 4 measured cost | Attempt and result | Remaining constraint / next valid experiment |
 | --- | --- | --- | --- |
-| Bundled test execution | **718 ms** summed turn time; edited cache VM probe **1.449805 ms**; edited AST resolver cold worker **315.572576 ms** | VM for eligible fixtures, cold then pre-started single-use worker for the two realm-sensitive fixtures; persistent in-isolate probe did not work | Fresh workers pay startup and TypeScript load; shared module and test state would need a demonstrated reset contract. Separate TypeScript initialization from test runtime before trying a snapshot or worker-side cache. |
-| Arbitrary/native test execution | **58.077252 ms** edited cache fixture subprocess | Retained subprocess rather than moving arbitrary code into a worker | Fresh process and its permission boundary are required by this design. A process with realm reuse is not equivalent; no safe broader optimization measured. |
-| Workspace and ordinary reads | **0.753346 ms** create/stage/close probe; **14 ms** summed read-file and **12 ms** grep turns | Retained disk as the authoritative source for native tooling; no second file-map experiment | Files must exist for native ESM and tests. Directories may be staged differently, but timings do not establish a filesystem minimum. |
-| AST lookup and syntax checking | **36 ms** and **6 ms** summed respectively; translated V8 compilation **0.004762 ms** | In-process compile on audited source, native fallback for general ESM | General diagnostics need the real ESM parser; AST lookup still parses edited bytes. Can profile per-file AST reuse if it becomes material. |
-| Edit/diff generation | **26 ms** summed edit turns; patch probe **0.031188 ms**; recorded comparison **0.004562 ms** | Existing single-pass comparison; no replacement patch engine attempted | Distinct files still need comparison and patch formatting. No separate LCS/syscall-floor claim. |
-| Store and HTTP | **0.032268 ms** warm get; **0.623149 ms** full HTTP get; empty loopback response **0.215683 ms** | Existing metadata-validated value and serialized response caches; no new transport change | The design validates externally writable files and performs a complete loopback request. The empty request measures more than TCP and does not isolate a syscall minimum. |
+| Bundled test execution | **254 ms** summed turns; edited cache VM **1.375622 ms**; edited AST resolver cold worker **54.831267 ms** | Kept no-worker-TypeScript path; warm compile cache helped less; fixed-input precomputation was only a probe | Fresh workers still pay startup and native test/report time. Reuse would need demonstrated reset of module, test, and global state. |
+| Arbitrary/native test execution | **70.923030 ms** edited cache fixture subprocess probe; this is the opt-out path, not part of the timed scripted suites | Retained permission-limited subprocess | No optimization measured that preserves the original process boundary. |
+| Workspace and ordinary reads | **0.753916 ms** create/stage/close (**0.494%** per workspace; **7.908%** if 16 such calls ran serially); **16 ms** summed read-file and **12 ms** grep turns | Measured isolated staging; retained authoritative on-disk workspaces | Not established below 1% in aggregate. Staging overlaps, and the probe is for one representative fixture, not a critical-path measurement. |
+| AST lookup and syntax checking | AST lookup **0.831986 ms** isolated (**0.545%** per lookup; **4.364%** extrapolated across eight serial calls); actual summed turns **40 ms** (**26.224%** of suite wall, including I/O/traversal/overlap). Diagnostics: **5 ms** summed; translated compile **0.004049 ms** | Existing in-process diagnostics plus isolated AST lookup measurement; tree reuse was not tested | Not demonstrably negligible, but the measured lookup is not all reusable parse time. Benchmark tree reuse only against repeated identical file bytes, with edit invalidation. |
+| Patch generation and comparison | Patch probe **0.023041 ms** (**0.015%** per patch; **0.272%** extrapolated across 18 serial patches); **27 ms** summed edit turns include I/O; recorded comparison **0.004866 ms** | Kept patch engine; representative probe is under 1% even with that extrapolation | Patch-only estimate is not a measurement of staging or edit I/O, nor a universal large-file bound. |
+| Store and HTTP | Warm get **0.028273 ms**; full HTTP get **0.557460 ms**; empty loopback **0.197555 ms** (**0.130%** for one request relative to a suite) | Existing caches retained; **0%** HTTP transport in benchmark suite execution (the dual suites call the harness directly) | Empty loopback includes client/server JS and does not isolate TCP; transport is relevant separately for the web API. |
