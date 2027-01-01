@@ -1,0 +1,968 @@
+{
+  "id": "ast-lsp-v2",
+  "config": {
+    "id": "ast-lsp-v2",
+    "label": "AST + Diagnostics",
+    "description": "Scripted agent using syntax-tree retrieval and diagnostics."
+  },
+  "createdAt": "2027-01-01T05:40:33.992Z",
+  "tasks": [
+    {
+      "taskId": "lru-ttl-cache",
+      "title": "LRU cache drops fresh entries",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "get · L9",
+              "content": "get(key) {\n    const entry = this.#entries.get(key);\n    if (!entry || entry.deadline < this.clock()) return undefined;\n    return entry.value;\n  }"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "get"
+            }
+          },
+          "output": "main.mjs · get · L9\nget(key) {\n    const entry = this.#entries.get(key);\n    if (!entry || entry.deadline < this.clock()) return undefined;\n    return entry.value;\n  }",
+          "exitCode": 0,
+          "tokens": 63,
+          "cost": 0.0000945,
+          "latencyMs": 35
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { Cache } from './main.mjs';\ntest('a read promotes the key before eviction', () => {\n  const cache = new Cache(2);\n  cache.set('a', 1); cache.set('b', 2); assert.equal(cache.get('a'), 1);\n  cache.set('c', 3); assert.equal(cache.get('b'), undefined);\n});\ntest('expiry includes the deadline', () => {\n  let now = 0;\n  const cache = new Cache(2, () => now);\n  cache.set('a', 1, 20); now = 19; assert.equal(cache.get('a'), 1);\n  now = 20; assert.equal(cache.get('a'), undefined);\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { Cache } from './main.mjs';\ntest('a read promotes the key before eviction', () => {\n  const cache = new Cache(2);\n  cache.set('a', 1); cache.set('b', 2); assert.equal(cache.get('a'), 1);\n  cache.set('c', 3); assert.equal(cache.get('b'), undefined);\n});\ntest('expiry includes the deadline', () => {\n  let now = 0;\n  const cache = new Cache(2, () => now);\n  cache.set('a', 1, 20); now = 19; assert.equal(cache.get('a'), 1);\n  now = 20; assert.equal(cache.get('a'), undefined);\n});\n",
+          "exitCode": 0,
+          "tokens": 158,
+          "cost": 0.00023700000000000001,
+          "latencyMs": 0
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "    if (!entry || entry.deadline < this.clock()) return undefined;",
+              "replacement": "    if (!entry) return undefined;\n    this.#entries.delete(key);\n    if (entry.deadline <= this.clock()) return undefined;\n    this.#entries.set(key, entry);"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -7,8 +7,11 @@\n     if (this.#entries.size > this.capacity) this.#entries.delete(this.#entries.keys().next().value);\n   }\n   get(key) {\n     const entry = this.#entries.get(key);\n-    if (!entry || entry.deadline < this.clock()) return undefined;\n+    if (!entry) return undefined;\n+    this.#entries.delete(key);\n+    if (entry.deadline <= this.clock()) return undefined;\n+    this.#entries.set(key, entry);\n     return entry.value;\n   }\n }\n",
+          "tokens": 85,
+          "cost": 0.0001275,
+          "latencyMs": 2
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 35
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: a read promotes the key before eviction\nok 1 - a read promotes the key before eviction\n  ---\n  duration_ms: 0.695235\n  type: 'test'\n  ...\n# Subtest: expiry includes the deadline\nok 2 - expiry includes the deadline\n  ---\n  duration_ms: 0.152131\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 23.591553",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 113,
+          "cost": 0.0001695,
+          "latencyMs": 107
+        }
+      ],
+      "tokens": 460,
+      "cost": 0.0006900000000000001,
+      "latencyMs": 179
+    },
+    {
+      "taskId": "semver-range-parser",
+      "title": "Caret ranges break on zero majors",
+      "passed": false,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "accepts · L4",
+              "content": "export function accepts(range, version) {\n  const mode = range[0];\n  const lo = parts(range.slice(1));\n  const v = parts(version);\n  const [major, minor, patch] = lo;\n  const hi = mode === '^' ? [major + 1, 0, 0] : [major, minor, patch + 1];\n  return compare(v, lo) >= 0 && compare(v, hi) < 0;\n}"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "accepts"
+            }
+          },
+          "output": "main.mjs · accepts · L4\nexport function accepts(range, version) {\n  const mode = range[0];\n  const lo = parts(range.slice(1));\n  const v = parts(version);\n  const [major, minor, patch] = lo;\n  const hi = mode === '^' ? [major + 1, 0, 0] : [major, minor, patch + 1];\n  return compare(v, lo) >= 0 && compare(v, hi) < 0;\n}",
+          "exitCode": 0,
+          "tokens": 102,
+          "cost": 0.000153,
+          "latencyMs": 19
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { accepts } from './main.mjs';\ntest('caret clamps zero-major and zero-minor releases', () => {\n  assert.equal(accepts('^0.2.1', '0.2.9'), true);\n  assert.equal(accepts('^0.2.1', '0.3.0'), false);\n  assert.equal(accepts('^0.0.4', '0.0.5'), false);\n  assert.equal(accepts('^1.2.3', '1.9.0'), true);\n});\ntest('tilde includes patches until the next minor', () => {\n  assert.equal(accepts('~1.2.3', '1.2.9'), true);\n  assert.equal(accepts('~1.2.3', '1.3.0'), false);\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { accepts } from './main.mjs';\ntest('caret clamps zero-major and zero-minor releases', () => {\n  assert.equal(accepts('^0.2.1', '0.2.9'), true);\n  assert.equal(accepts('^0.2.1', '0.3.0'), false);\n  assert.equal(accepts('^0.0.4', '0.0.5'), false);\n  assert.equal(accepts('^1.2.3', '1.9.0'), true);\n});\ntest('tilde includes patches until the next minor', () => {\n  assert.equal(accepts('~1.2.3', '1.2.9'), true);\n  assert.equal(accepts('~1.2.3', '1.3.0'), false);\n});\n",
+          "exitCode": 0,
+          "tokens": 154,
+          "cost": 0.000231,
+          "latencyMs": 0
+        },
+        {
+          "step": 4,
+          "thought": "Apply the first candidate fix; remaining edge cases will be checked by tests.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "  const hi = mode === '^' ? [major + 1, 0, 0] : [major, minor, patch + 1];",
+              "replacement": "  const hi = mode === '~' || major === 0 ? [major, minor + 1, 0] : [major + 1, 0, 0];"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -5,7 +5,7 @@\n   const mode = range[0];\n   const lo = parts(range.slice(1));\n   const v = parts(version);\n   const [major, minor, patch] = lo;\n-  const hi = mode === '^' ? [major + 1, 0, 0] : [major, minor, patch + 1];\n+  const hi = mode === '~' || major === 0 ? [major, minor + 1, 0] : [major + 1, 0, 0];\n   return compare(v, lo) >= 0 && compare(v, hi) < 0;\n }\n",
+          "tokens": 75,
+          "cost": 0.0001125,
+          "latencyMs": 2
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 35
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: caret clamps zero-major and zero-minor releases\nnot ok 1 - caret clamps zero-major and zero-minor releases\n  ---\n  duration_ms: 1.350252\n  type: 'test'\n  location: '<workspace>/main.test.mjs:4:1'\n  failureType: 'testCodeFailure'\n  error: |-\n    Expected values to be strictly equal:\n    \n    true !== false\n    \n  code: 'ERR_ASSERTION'\n  name: 'AssertionError'\n  expected: false\n  actual: true\n  operator: 'strictEqual'\n  stack: |-\n    TestContext.<anonymous> (file://<workspace>/main.test.mjs:7:10)\n    Test.runInAsyncScope (node:internal/test_runner/test:882:14)\n    Test.run (node:internal/test_runner/test:1432:25)\n    Test.start (node:internal/test_runner/test:1292:17)\n    startSubtestAfterBootstrap (node:internal/test_runner/harness:358:17)\n  ...\n# Subtest: tilde includes patches until the next minor\nok 2 - tilde includes patches until the next minor\n  ---\n  duration_ms: 0.179004\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 1\n# fail 1\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 15.521738",
+          "exitCode": 1,
+          "testStatus": "failed",
+          "tokens": 275,
+          "cost": 0.0004125,
+          "latencyMs": 68
+        }
+      ],
+      "tokens": 647,
+      "cost": 0.0009705,
+      "latencyMs": 124
+    },
+    {
+      "taskId": "cron-next-run",
+      "title": "Weekly job skips month rollover",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "nextRun · L1",
+              "content": "export function nextRun(from, weekday) {\n  const cursor = new Date(from);\n  cursor.setUTCHours(0, 0, 0, 0);\n  cursor.setUTCDate(cursor.getUTCDate() + 1);\n  for (let offset = 0; offset < 7; offset++) {\n    if (cursor.getUTCDay() === weekday) return cursor;\n    cursor.setUTCDate(from.getUTCDate() + offset + 2);\n  }\n  throw new RangeError('Invalid weekday');\n}"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "nextRun"
+            }
+          },
+          "output": "main.mjs · nextRun · L1\nexport function nextRun(from, weekday) {\n  const cursor = new Date(from);\n  cursor.setUTCHours(0, 0, 0, 0);\n  cursor.setUTCDate(cursor.getUTCDate() + 1);\n  for (let offset = 0; offset < 7; offset++) {\n    if (cursor.getUTCDay() === weekday) return cursor;\n    cursor.setUTCDate(from.getUTCDate() + offset + 2);\n  }\n  throw new RangeError('Invalid weekday');\n}",
+          "exitCode": 0,
+          "tokens": 118,
+          "cost": 0.000177,
+          "latencyMs": 6
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { nextRun } from './main.mjs';\ntest('finds Tuesday on the other side of a month', () => {\n  assert.equal(nextRun('2024-02-29T12:00:00Z', 2).toISOString(), '2024-03-05T00:00:00.000Z');\n});\ntest('same weekday schedules next week rather than now', () => {\n  assert.equal(nextRun('2024-01-07T00:00:00Z', 0).toISOString(), '2024-01-14T00:00:00.000Z');\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { nextRun } from './main.mjs';\ntest('finds Tuesday on the other side of a month', () => {\n  assert.equal(nextRun('2024-02-29T12:00:00Z', 2).toISOString(), '2024-03-05T00:00:00.000Z');\n});\ntest('same weekday schedules next week rather than now', () => {\n  assert.equal(nextRun('2024-01-07T00:00:00Z', 0).toISOString(), '2024-01-14T00:00:00.000Z');\n});\n",
+          "exitCode": 0,
+          "tokens": 125,
+          "cost": 0.0001875,
+          "latencyMs": 0
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "    cursor.setUTCDate(from.getUTCDate() + offset + 2);",
+              "replacement": "    cursor.setUTCDate(cursor.getUTCDate() + 1);"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -3,8 +3,8 @@\n   cursor.setUTCHours(0, 0, 0, 0);\n   cursor.setUTCDate(cursor.getUTCDate() + 1);\n   for (let offset = 0; offset < 7; offset++) {\n     if (cursor.getUTCDay() === weekday) return cursor;\n-    cursor.setUTCDate(from.getUTCDate() + offset + 2);\n+    cursor.setUTCDate(cursor.getUTCDate() + 1);\n   }\n   throw new RangeError('Invalid weekday');\n }\n",
+          "tokens": 54,
+          "cost": 0.000081,
+          "latencyMs": 1
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 30
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: finds Tuesday on the other side of a month\nok 1 - finds Tuesday on the other side of a month\n  ---\n  duration_ms: 0.918954\n  type: 'test'\n  ...\n# Subtest: same weekday schedules next week rather than now\nok 2 - same weekday schedules next week rather than now\n  ---\n  duration_ms: 0.11437\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 13.550343",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 124,
+          "cost": 0.000186,
+          "latencyMs": 71
+        }
+      ],
+      "tokens": 462,
+      "cost": 0.000693,
+      "latencyMs": 108
+    },
+    {
+      "taskId": "sliding-window-limiter",
+      "title": "Rate window is off by one",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "take · L3",
+              "content": "async function take(now) {\n    hits = hits.filter(time => time >= now - windowMs);\n    if (hits.length >= limit) return false;\n    await Promise.resolve();\n    hits.push(now);\n    return true;\n  }"
+            },
+            {
+              "file": "main.test.mjs",
+              "label": "take · L5",
+              "content": "take = limiter(1, 100)"
+            },
+            {
+              "file": "main.test.mjs",
+              "label": "take · L10",
+              "content": "take = limiter(1, 100)"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "take"
+            }
+          },
+          "output": "main.mjs · take · L3\nasync function take(now) {\n    hits = hits.filter(time => time >= now - windowMs);\n    if (hits.length >= limit) return false;\n    await Promise.resolve();\n    hits.push(now);\n    return true;\n  }\n\nmain.test.mjs · take · L5\ntake = limiter(1, 100)\n\nmain.test.mjs · take · L10\ntake = limiter(1, 100)",
+          "exitCode": 0,
+          "tokens": 101,
+          "cost": 0.0001515,
+          "latencyMs": 9
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { limiter } from './main.mjs';\ntest('a slot becomes available exactly at the cutoff', async () => {\n  const take = limiter(1, 100);\n  assert.equal(await take(0), true); assert.equal(await take(99), false);\n  assert.equal(await take(100), true);\n});\ntest('same-tick burst cannot claim the same slot', async () => {\n  const take = limiter(1, 100);\n  assert.deepEqual(await Promise.all([take(0), take(0), take(0)]), [true, false, false]);\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { limiter } from './main.mjs';\ntest('a slot becomes available exactly at the cutoff', async () => {\n  const take = limiter(1, 100);\n  assert.equal(await take(0), true); assert.equal(await take(99), false);\n  assert.equal(await take(100), true);\n});\ntest('same-tick burst cannot claim the same slot', async () => {\n  const take = limiter(1, 100);\n  assert.deepEqual(await Promise.all([take(0), take(0), take(0)]), [true, false, false]);\n});\n",
+          "exitCode": 0,
+          "tokens": 148,
+          "cost": 0.000222,
+          "latencyMs": 1
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "    hits = hits.filter(time => time >= now - windowMs);\n    if (hits.length >= limit) return false;\n    await Promise.resolve();",
+              "replacement": "    hits = hits.filter(time => time > now - windowMs);\n    if (hits.length >= limit) return false;"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -1,10 +1,9 @@\n export function limiter(limit, windowMs) {\n   let hits = [];\n   return async function take(now) {\n-    hits = hits.filter(time => time >= now - windowMs);\n+    hits = hits.filter(time => time > now - windowMs);\n     if (hits.length >= limit) return false;\n-    await Promise.resolve();\n     hits.push(now);\n     return true;\n   };\n }\n",
+          "tokens": 86,
+          "cost": 0.000129,
+          "latencyMs": 0
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 26
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: a slot becomes available exactly at the cutoff\nok 1 - a slot becomes available exactly at the cutoff\n  ---\n  duration_ms: 0.682015\n  type: 'test'\n  ...\n# Subtest: same-tick burst cannot claim the same slot\nok 2 - same-tick burst cannot claim the same slot\n  ---\n  duration_ms: 0.48032\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 13.144283",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 123,
+          "cost": 0.0001845,
+          "latencyMs": 48
+        }
+      ],
+      "tokens": 499,
+      "cost": 0.0007485,
+      "latencyMs": 84
+    },
+    {
+      "taskId": "json-patch-rfc6902",
+      "title": "JSON Patch moves replace array items",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "write · L7",
+              "content": "function write(parent, key, value) {\n  if (Array.isArray(parent) && key === '-') parent.push(value);\n  else parent[key] = value;\n}"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "write"
+            }
+          },
+          "output": "main.mjs · write · L7\nfunction write(parent, key, value) {\n  if (Array.isArray(parent) && key === '-') parent.push(value);\n  else parent[key] = value;\n}",
+          "exitCode": 0,
+          "tokens": 60,
+          "cost": 0.00009,
+          "latencyMs": 5
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { patch } from './main.mjs';\ntest('adds into a nested array without replacing', () => {\n  assert.deepEqual(patch({ box: { 'a/b': [1, 3] } }, [{ op: 'add', path: '/box/a~1b/1', value: 2 }]),\n    { box: { 'a/b': [1, 2, 3] } });\n});\ntest('move within the same array and append with dash', () => {\n  assert.deepEqual(patch({ items: ['a', 'b', 'c'] }, [\n    { op: 'move', from: '/items/0', path: '/items/1' },\n    { op: 'move', from: '/items/0', path: '/items/-' },\n  ]), { items: ['a', 'c', 'b'] });\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { patch } from './main.mjs';\ntest('adds into a nested array without replacing', () => {\n  assert.deepEqual(patch({ box: { 'a/b': [1, 3] } }, [{ op: 'add', path: '/box/a~1b/1', value: 2 }]),\n    { box: { 'a/b': [1, 2, 3] } });\n});\ntest('move within the same array and append with dash', () => {\n  assert.deepEqual(patch({ items: ['a', 'b', 'c'] }, [\n    { op: 'move', from: '/items/0', path: '/items/1' },\n    { op: 'move', from: '/items/0', path: '/items/-' },\n  ]), { items: ['a', 'c', 'b'] });\n});\n",
+          "exitCode": 0,
+          "tokens": 163,
+          "cost": 0.0002445,
+          "latencyMs": 0
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "  if (Array.isArray(parent) && key === '-') parent.push(value);\n  else parent[key] = value;",
+              "replacement": "  if (Array.isArray(parent)) parent.splice(key === '-' ? parent.length : Number(key), 0, value);\n  else parent[key] = value;"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -4,9 +4,9 @@\n   const key = pieces.pop();\n   return [pieces.reduce((node, part) => node[part], state), key];\n }\n function write(parent, key, value) {\n-  if (Array.isArray(parent) && key === '-') parent.push(value);\n+  if (Array.isArray(parent)) parent.splice(key === '-' ? parent.length : Number(key), 0, value);\n   else parent[key] = value;\n }\n export function patch(doc, ops) {\n   const state = structuredClone(doc);\n",
+          "tokens": 83,
+          "cost": 0.0001245,
+          "latencyMs": 0
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 24
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: adds into a nested array without replacing\nok 1 - adds into a nested array without replacing\n  ---\n  duration_ms: 1.211732\n  type: 'test'\n  ...\n# Subtest: move within the same array and append with dash\nok 2 - move within the same array and append with dash\n  ---\n  duration_ms: 0.161203\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 13.602619",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 124,
+          "cost": 0.000186,
+          "latencyMs": 48
+        }
+      ],
+      "tokens": 471,
+      "cost": 0.0007064999999999999,
+      "latencyMs": 77
+    },
+    {
+      "taskId": "sql-builder-escape",
+      "title": "Query builder misquotes identifiers",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "quote · L1",
+              "content": "quote = field => '\"' + field + '\"'"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "quote"
+            }
+          },
+          "output": "main.mjs · quote · L1\nquote = field => '\"' + field + '\"'",
+          "exitCode": 0,
+          "tokens": 36,
+          "cost": 0.000054,
+          "latencyMs": 5
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { select } from './main.mjs';\ntest('quotes each segment of a qualified identifier', () => {\n  assert.equal(select('app.books', ['book\"title']).sql, 'SELECT \"book\"\"title\" FROM \"app\".\"books\"');\n});\ntest('numbers parameters across lists and predicates', () => {\n  assert.deepEqual(select('books', ['id'], [['id', [1, 2]], ['year', [2000]]]), {\n    sql: 'SELECT \"id\" FROM \"books\" WHERE \"id\" IN ($1, $2) AND \"year\" IN ($3)', params: [1, 2, 2000],\n  });\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { select } from './main.mjs';\ntest('quotes each segment of a qualified identifier', () => {\n  assert.equal(select('app.books', ['book\"title']).sql, 'SELECT \"book\"\"title\" FROM \"app\".\"books\"');\n});\ntest('numbers parameters across lists and predicates', () => {\n  assert.deepEqual(select('books', ['id'], [['id', [1, 2]], ['year', [2000]]]), {\n    sql: 'SELECT \"id\" FROM \"books\" WHERE \"id\" IN ($1, $2) AND \"year\" IN ($3)', params: [1, 2, 2000],\n  });\n});\n",
+          "exitCode": 0,
+          "tokens": 151,
+          "cost": 0.0002265,
+          "latencyMs": 4
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "const quote = field => '\"' + field + '\"';",
+              "replacement": "const quote = field => field.split('.').map(part => '\"' + part.replaceAll('\"', '\"\"') + '\"').join('.');"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -1,5 +1,5 @@\n-const quote = field => '\"' + field + '\"';\n+const quote = field => field.split('.').map(part => '\"' + part.replaceAll('\"', '\"\"') + '\"').join('.');\n export function select(table, columns, conditions = []) {\n   const params = [];\n   const predicates = conditions.map(([field, values]) => {\n     const offset = params.length + 1;\n",
+          "tokens": 66,
+          "cost": 0.00009900000000000001,
+          "latencyMs": 0
+        },
+        {
+          "step": 5,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "values.map(() => '$' + offset)",
+              "replacement": "values.map((_, index) => '$' + (offset + index))"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -3,9 +3,9 @@\n   const params = [];\n   const predicates = conditions.map(([field, values]) => {\n     const offset = params.length + 1;\n     params.push(...values);\n-    return quote(field) + ' IN (' + values.map(() => '$' + offset).join(', ') + ')';\n+    return quote(field) + ' IN (' + values.map((_, index) => '$' + (offset + index)).join(', ') + ')';\n   });\n   const base = 'SELECT ' + columns.map(quote).join(', ') + ' FROM ' + quote(table);\n   return { sql: base + (predicates.length ? ' WHERE ' + predicates.join(' AND ') : ''), params };\n }\n",
+          "tokens": 48,
+          "cost": 0.000072,
+          "latencyMs": 0
+        },
+        {
+          "step": 6,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 28
+        },
+        {
+          "step": 7,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: quotes each segment of a qualified identifier\nok 1 - quotes each segment of a qualified identifier\n  ---\n  duration_ms: 0.716888\n  type: 'test'\n  ...\n# Subtest: numbers parameters across lists and predicates\nok 2 - numbers parameters across lists and predicates\n  ---\n  duration_ms: 0.57343\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 14.113397",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 125,
+          "cost": 0.0001875,
+          "latencyMs": 71
+        }
+      ],
+      "tokens": 467,
+      "cost": 0.0007005,
+      "latencyMs": 108
+    },
+    {
+      "taskId": "ast-import-resolver",
+      "title": "Relative imports miss index modules",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "resolveImport · L3",
+              "content": "function resolveImport(from, specifier, files) {\n  if (!specifier.startsWith('.')) return null;\n  const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));\n  return files.has(base) ? base : null;\n}"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "resolveImport"
+            }
+          },
+          "output": "main.mjs · resolveImport · L3\nfunction resolveImport(from, specifier, files) {\n  if (!specifier.startsWith('.')) return null;\n  const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));\n  return files.has(base) ? base : null;\n}",
+          "exitCode": 0,
+          "tokens": 88,
+          "cost": 0.000132,
+          "latencyMs": 2
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { resolveAll } from './main.mjs';\ntest('finds extensionless, explicit and directory imports', () => {\n  const files = new Set(['src/ui.tsx', 'src/lib/index.ts', 'shared/types.ts']);\n  const source = 'import UI from \"./ui\"; import \"./lib\"; import \"../shared/types.ts\";';\n  assert.deepEqual(resolveAll('src/main.ts', source, files), ['src/ui.tsx', 'src/lib/index.ts', 'shared/types.ts']);\n});\ntest('ignores import-like comments and leaves packages unresolved', () => {\n  assert.deepEqual(resolveAll('main.ts', '// import \"./fake\"\\nimport \"external\";', new Set()), [null]);\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { resolveAll } from './main.mjs';\ntest('finds extensionless, explicit and directory imports', () => {\n  const files = new Set(['src/ui.tsx', 'src/lib/index.ts', 'shared/types.ts']);\n  const source = 'import UI from \"./ui\"; import \"./lib\"; import \"../shared/types.ts\";';\n  assert.deepEqual(resolveAll('src/main.ts', source, files), ['src/ui.tsx', 'src/lib/index.ts', 'shared/types.ts']);\n});\ntest('ignores import-like comments and leaves packages unresolved', () => {\n  assert.deepEqual(resolveAll('main.ts', '// import \"./fake\"\\nimport \"external\";', new Set()), [null]);\n});\n",
+          "exitCode": 0,
+          "tokens": 181,
+          "cost": 0.0002715,
+          "latencyMs": 3
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "  return files.has(base) ? base : null;",
+              "replacement": "  return [base, base + '.ts', base + '.tsx', base + '/index.ts', base + '/index.tsx']\n    .find(candidate => files.has(candidate)) ?? null;"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -2,9 +2,10 @@\n import path from 'node:path';\n function resolveImport(from, specifier, files) {\n   if (!specifier.startsWith('.')) return null;\n   const base = path.posix.normalize(path.posix.join(path.posix.dirname(from), specifier));\n-  return files.has(base) ? base : null;\n+  return [base, base + '.ts', base + '.tsx', base + '/index.ts', base + '/index.tsx']\n+    .find(candidate => files.has(candidate)) ?? null;\n }\n export function resolveAll(from, source, files) {\n   const tree = ts.createSourceFile(from, source, ts.ScriptTarget.Latest, true);\n   return tree.statements.filter(node => ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier))\n",
+          "tokens": 73,
+          "cost": 0.0001095,
+          "latencyMs": 0
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 26
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: finds extensionless, explicit and directory imports\nok 1 - finds extensionless, explicit and directory imports\n  ---\n  duration_ms: 5.095019\n  type: 'test'\n  ...\n# Subtest: ignores import-like comments and leaves packages unresolved\nok 2 - ignores import-like comments and leaves packages unresolved\n  ---\n  duration_ms: 0.578215\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 219.053199",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 135,
+          "cost": 0.00020250000000000002,
+          "latencyMs": 264
+        }
+      ],
+      "tokens": 518,
+      "cost": 0.000777,
+      "latencyMs": 295
+    },
+    {
+      "taskId": "async-dag-scheduler",
+      "title": "DAG jobs run twice or recurse",
+      "passed": true,
+      "turns": [
+        {
+          "step": 1,
+          "thought": "Locate the starter source and the fixture tests.",
+          "context": [],
+          "tool": {
+            "name": "list_files",
+            "args": {}
+          },
+          "output": "main.mjs\nmain.test.mjs",
+          "exitCode": 0,
+          "tokens": 18,
+          "cost": 0.000027,
+          "latencyMs": 0
+        },
+        {
+          "step": 2,
+          "thought": "Retrieve the complete declaration instead of isolated matching lines.",
+          "context": [
+            {
+              "file": "main.mjs",
+              "label": "visit · L3",
+              "content": "async function visit(id) {\n    if (completed.has(id)) return completed.get(id);\n    const job = graph[id];\n    if (!job) throw new Error('Unknown job: ' + id);\n    const deps = await Promise.all(job.deps.map(visit));\n    const output = await job.run(deps);\n    completed.set(id, output);\n    return output;\n  }"
+            }
+          ],
+          "tool": {
+            "name": "ast_chunk_search",
+            "args": {
+              "query": "visit"
+            }
+          },
+          "output": "main.mjs · visit · L3\nasync function visit(id) {\n    if (completed.has(id)) return completed.get(id);\n    const job = graph[id];\n    if (!job) throw new Error('Unknown job: ' + id);\n    const deps = await Promise.all(job.deps.map(visit));\n    const output = await job.run(deps);\n    completed.set(id, output);\n    return output;\n  }",
+          "exitCode": 0,
+          "tokens": 105,
+          "cost": 0.0001575,
+          "latencyMs": 3
+        },
+        {
+          "step": 3,
+          "thought": "Review the full behavior expected by the tests.",
+          "context": [
+            {
+              "file": "main.test.mjs",
+              "label": "full file",
+              "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { schedule } from './main.mjs';\ntest('diamond shares pending job work', async () => {\n  let count = 0;\n  const graph = {\n    root: { deps: [], run: () => ++count },\n    left: { deps: ['root'], run: ([value]) => value + 1 },\n    right: { deps: ['root'], run: ([value]) => value + 2 },\n    end: { deps: ['left', 'right'], run: values => values.reduce((a, b) => a + b) },\n  };\n  assert.deepEqual(await schedule(graph, ['end']), [5]);\n  assert.equal(count, 1);\n});\ntest('rejects cycles, including parallel entry points', async () => {\n  const graph = { a: { deps: ['b'] }, b: { deps: ['a'] } };\n  await assert.rejects(schedule(graph, ['a']), /cycle/i);\n  await assert.rejects(schedule(graph, ['a', 'b']), /cycle/i);\n});\n"
+            }
+          ],
+          "tool": {
+            "name": "read_file",
+            "args": {
+              "file": "main.test.mjs"
+            }
+          },
+          "output": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { schedule } from './main.mjs';\ntest('diamond shares pending job work', async () => {\n  let count = 0;\n  const graph = {\n    root: { deps: [], run: () => ++count },\n    left: { deps: ['root'], run: ([value]) => value + 1 },\n    right: { deps: ['root'], run: ([value]) => value + 2 },\n    end: { deps: ['left', 'right'], run: values => values.reduce((a, b) => a + b) },\n  };\n  assert.deepEqual(await schedule(graph, ['end']), [5]);\n  assert.equal(count, 1);\n});\ntest('rejects cycles, including parallel entry points', async () => {\n  const graph = { a: { deps: ['b'] }, b: { deps: ['a'] } };\n  await assert.rejects(schedule(graph, ['a']), /cycle/i);\n  await assert.rejects(schedule(graph, ['a', 'b']), /cycle/i);\n});\n",
+          "exitCode": 0,
+          "tokens": 217,
+          "cost": 0.0003255,
+          "latencyMs": 0
+        },
+        {
+          "step": 4,
+          "thought": "Apply the targeted fix for the reported behavior.",
+          "context": [],
+          "tool": {
+            "name": "apply_edit",
+            "args": {
+              "file": "main.mjs",
+              "match": "  async function visit(id) {\n    if (completed.has(id)) return completed.get(id);\n    const job = graph[id];\n    if (!job) throw new Error('Unknown job: ' + id);\n    const deps = await Promise.all(job.deps.map(visit));\n    const output = await job.run(deps);\n    completed.set(id, output);\n    return output;\n  }\n  return Promise.all(targets.map(visit));",
+              "replacement": "  async function visit(id, ancestors) {\n    if (ancestors.has(id)) throw new Error('Cycle at ' + id);\n    if (completed.has(id)) return completed.get(id);\n    const job = graph[id];\n    if (!job) throw new Error('Unknown job: ' + id);\n    const next = new Set([...ancestors, id]);\n    const pending = Promise.resolve().then(async () => job.run(await Promise.all(job.deps.map(dep => visit(dep, next)))));\n    completed.set(id, pending);\n    return pending;\n  }\n  // Check the complete dependency graph before parallel traversal: two\n  // independent roots can otherwise wait on each other's cached promise.\n  const checked = new Set();\n  function validate(id, active = new Set()) {\n    if (active.has(id)) throw new Error('Cycle at ' + id);\n    if (checked.has(id)) return;\n    if (!graph[id]) throw new Error('Unknown job: ' + id);\n    active.add(id);\n    for (const dep of graph[id].deps) validate(dep, active);\n    active.delete(id);\n    checked.add(id);\n  }\n  targets.forEach(id => validate(id));\n  return Promise.all(targets.map(id => visit(id, new Set())));"
+            }
+          },
+          "output": "Updated main.mjs",
+          "exitCode": 0,
+          "diff": "===================================================================\n--- a/main.mjs\t\n+++ b/main.mjs\t\n@@ -1,13 +1,27 @@\n export async function schedule(graph, targets) {\n   const completed = new Map();\n-  async function visit(id) {\n+  async function visit(id, ancestors) {\n+    if (ancestors.has(id)) throw new Error('Cycle at ' + id);\n     if (completed.has(id)) return completed.get(id);\n     const job = graph[id];\n     if (!job) throw new Error('Unknown job: ' + id);\n-    const deps = await Promise.all(job.deps.map(visit));\n-    const output = await job.run(deps);\n-    completed.set(id, output);\n-    return output;\n+    const next = new Set([...ancestors, id]);\n+    const pending = Promise.resolve().then(async () => job.run(await Promise.all(job.deps.map(dep => visit(dep, next)))));\n+    completed.set(id, pending);\n+    return pending;\n   }\n-  return Promise.all(targets.map(visit));\n+  // Check the complete dependency graph before parallel traversal: two\n+  // independent roots can otherwise wait on each other's cached promise.\n+  const checked = new Set();\n+  function validate(id, active = new Set()) {\n+    if (active.has(id)) throw new Error('Cycle at ' + id);\n+    if (checked.has(id)) return;\n+    if (!graph[id]) throw new Error('Unknown job: ' + id);\n+    active.add(id);\n+    for (const dep of graph[id].deps) validate(dep, active);\n+    active.delete(id);\n+    checked.add(id);\n+  }\n+  targets.forEach(id => validate(id));\n+  return Promise.all(targets.map(id => visit(id, new Set())));\n }\n",
+          "tokens": 390,
+          "cost": 0.000585,
+          "latencyMs": 1
+        },
+        {
+          "step": 5,
+          "thought": "Check that the edited source still parses.",
+          "context": [],
+          "tool": {
+            "name": "lsp_diagnostics",
+            "args": {}
+          },
+          "output": "Node syntax check: no diagnostics in main.mjs",
+          "exitCode": 0,
+          "tokens": 23,
+          "cost": 0.0000345,
+          "latencyMs": 26
+        },
+        {
+          "step": 6,
+          "thought": "Run the unchanged fixture tests and record their result.",
+          "context": [],
+          "tool": {
+            "name": "run_tests",
+            "args": {}
+          },
+          "output": "TAP version 13\n# Subtest: diamond shares pending job work\nok 1 - diamond shares pending job work\n  ---\n  duration_ms: 1.117586\n  type: 'test'\n  ...\n# Subtest: rejects cycles, including parallel entry points\nok 2 - rejects cycles, including parallel entry points\n  ---\n  duration_ms: 0.436555\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 14.842061",
+          "exitCode": 0,
+          "testStatus": "passed",
+          "tokens": 119,
+          "cost": 0.0001785,
+          "latencyMs": 53
+        }
+      ],
+      "tokens": 872,
+      "cost": 0.0013080000000000001,
+      "latencyMs": 83
+    }
+  ]
+}
