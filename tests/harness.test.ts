@@ -716,6 +716,49 @@ test('three-valued replay never equates an independent edit to a generated failu
   assert.equal(diffRuns(wrap(oversized), wrap(oversized)).tasks[0].comparison, 'unverified');
 });
 
+async function compareNativeFailures(left: string, right: string) {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  const record = async (body: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+      'main.test.mjs': "import test from 'node:test'; import assert from 'node:assert/strict';\n" +
+        "test('failure', () => {" + body + "});\ntest('following', () => {});",
+    } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.equal(result.exitCode, 1);
+      assert.match(result.output, /^ok 2 - following$/m);
+      assert.match(result.output, /^# tests 2$/m);
+      return { ...run, tasks: [{ ...task, turns: [{ ...task.turns.at(-1)!, ...result }] }] };
+    } finally { await workspace.close(); }
+  };
+  const [a, b] = await Promise.all([record(left), record(right)]);
+  return { comparison: diffRuns(a, b).tasks[0], turns: [a.tasks[0].turns[0], b.tasks[0].turns[0]] };
+}
+
+test('mutated generated assertion messages cannot compare equal', async () => {
+  const body = (suffix: string) => `
+    try { assert.deepEqual({ nested: new Error('nested') }, 0); }
+    catch (error) {
+      assert.equal(error.generatedMessage, true);
+      error.message += ${JSON.stringify(suffix)};
+      throw error;
+    }`;
+  const { comparison, turns } = await compareNativeFailures(body(''), body('extra authored text'));
+  assert.equal(comparison.comparison, 'unverified');
+  assert.deepEqual(turns[0].testOutput!.unverified, []);
+  assert.match(turns[1].testOutput!.authored!, /extra authored text/);
+});
+
+test('built-in Error types remain different when their names and messages match', async () => {
+  const body = (type: string) => `
+    const inner = new ${type}('same message');
+    inner.name = 'CustomName';
+    throw new Error('outer', { cause: inner });`;
+  const { comparison } = await compareNativeFailures(body('TypeError'), body('RangeError'));
+  assert.equal(comparison.comparison, 'different');
+});
+
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
   const sample = (kind: string, value: string) => kind === 'diagnostic'
     ? `test('diagnostic', t => t.diagnostic(${JSON.stringify(value)}));`

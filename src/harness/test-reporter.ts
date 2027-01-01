@@ -1,3 +1,4 @@
+import { AssertionError } from 'node:assert';
 import { sep } from 'node:path';
 import { tap, type TestEvent } from 'node:test/reporters';
 import { pathToFileURL } from 'node:url';
@@ -9,6 +10,54 @@ export type ReportRecord = { result: string } | { canonical: string } | { unveri
 // The same module is embedded in loader-free workers and permission-limited children.
 const implementation = String.raw`
 const loadBuiltin = process.getBuiltinModule.bind(process);
+const nativeStack = Object.getOwnPropertyDescriptor(new Error(), 'stack');
+const prepareStackTrace = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')?.value;
+const replayPrototypes = new Map([
+  Object.prototype, Array.prototype, Error.prototype, TypeError.prototype, RangeError.prototype,
+  SyntaxError.prototype, ReferenceError.prototype, URIError.prototype, EvalError.prototype, AggregateError.prototype,
+].map(proto => [proto, [Reflect.getPrototypeOf(proto), Object.getOwnPropertyDescriptors(proto)]]));
+
+function matchesGeneratedMessage(message, actual, expected, operator, diff) {
+  if (typeof operator !== 'string' || (diff !== undefined && diff !== 'simple' && diff !== 'full')) return false;
+  const seen = new WeakSet();
+  let remaining = 512;
+  const safeToInspect = (value, depth = 0) => {
+    if (--remaining < 0 || depth > 40 || typeof value === 'function' || types.isProxy(value)) return false;
+    if (typeof value === 'string') return value.length <= 8192;
+    if (value === null || typeof value !== 'object' || seen.has(value)) return true;
+    const proto = Reflect.getPrototypeOf(value);
+    const nativeError = types.isNativeError(value);
+    if (proto === null || proto === Object.prototype) {
+      if (nativeError || types.isArgumentsObject(value) || types.isModuleNamespaceObject(value)) return false;
+    } else if (!(proto === Array.prototype && Array.isArray(value)) &&
+      !(nativeError && replayPrototypes.has(proto) && proto !== Array.prototype)) return false;
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if ('value' in descriptor) {
+        if (!safeToInspect(descriptor.value, depth + 1)) return false;
+      } else if (!(nativeError && key === 'stack' && !descriptor.enumerable &&
+        descriptor.get === nativeStack?.get && descriptor.set === nativeStack?.set)) return false;
+    }
+    return true;
+  };
+  try {
+    if (Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')?.value !== prepareStackTrace ||
+        typeof Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')?.value !== 'number') return false;
+    for (const [proto, [parent, before]] of replayPrototypes) {
+      if (Reflect.getPrototypeOf(proto) !== parent) return false;
+      const after = Object.getOwnPropertyDescriptors(proto);
+      const keys = Reflect.ownKeys(before);
+      if (keys.length !== Reflect.ownKeys(after).length || keys.some(key => !Object.hasOwn(after, key) ||
+        Reflect.ownKeys(before[key]).some(field => !Object.is(before[key][field], after[key][field])))) return false;
+    }
+    return safeToInspect(actual) && safeToInspect(expected) &&
+      new AssertionError({ actual, expected, operator, diff }).message === message;
+  } catch {
+    return false;
+  }
+}
+
 function describeFailure(error, workspace, nesting, record) {
   const unreadable = Symbol('unreadable');
   const safely = (read, fallback = unreadable) => {
@@ -75,10 +124,10 @@ function describeFailure(error, workspace, nesting, record) {
     const proto = safely(() => Reflect.getPrototypeOf(value));
     if (!kind && !isError && proto !== null &&
       (types.isProxy(proto) || safely(() => Reflect.getPrototypeOf(proto)) !== null)) reasons.add('unsupported object prototype');
-    if (!kind) tag(result, isError ? 'error' : proto === null ? 'null prototype' : 'object');
     const ctor = proto && read(proto, 'constructor');
     const label = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name')) : '';
     const name = typeof label === 'string' ? label : '';
+    if (!kind) tag(result, isError ? ['error', name] : proto === null ? 'null prototype' : 'object');
     if (kind && (label !== name || ctor === unreadable || types.isProxy(ctor))) result['[Constructor name]'] = marker('[Unreadable property]');
     if (kind && name && name !== kind || isError && !['Error', 'AggregateError', 'AssertionError', 'TypeError', 'RangeError',
       'SyntaxError', 'ReferenceError', 'URIError', 'EvalError'].includes(name)) reasons.add('unsupported subclass state');
@@ -136,8 +185,15 @@ function describeFailure(error, workspace, nesting, record) {
     }
     if (isError) {
       if (message !== undefined) {
-        if (regenerate && result.generatedMessage === true) message = 'Assertion failed';
-        else if (message.endsWith('\n') &&
+        if (regenerate && result.generatedMessage === true) {
+          const actual = assertions.find(([key]) => key === 'actual')?.[1];
+          const expected = assertions.find(([key]) => key === 'expected')?.[1];
+          if (name !== 'AssertionError' || !matchesGeneratedMessage(message, actual, expected, result.operator, result.diff)) {
+            reasons.add('assertion message does not match reproducible generated text');
+            record({ authored: message });
+          }
+          message = 'Assertion failed';
+        } else if (message.endsWith('\n') &&
           ['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual'].includes(result.operator)) {
           const header = '\n+ actual - expected';
           for (let start = message.lastIndexOf(header); start >= 0;
@@ -317,14 +373,15 @@ async function* renderTests(source, reportSummary, log, workspace, record = () =
 `;
 
 export const reporterSource = `
+  import { AssertionError } from 'node:assert';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
   import { pathToFileURL } from 'node:url';
   import { inspect, types } from 'node:util';
 ` + implementation;
 
-export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect',
-  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect) as (
+export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
+  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect, AssertionError) as (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
   log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string, record?: (value: ReportRecord) => void,
 ) => AsyncIterable<string>;
