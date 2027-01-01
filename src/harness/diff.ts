@@ -20,12 +20,24 @@ function average(total: Metrics, size: number) {
   total.avgTurns /= size;
 }
 
-function signature(turn?: TraceTurn) {
-  if (!turn) return null;
-  const output = turn.tool.name === 'run_tests'
-    ? stableTap(turn.output)
-    : turn.output;
-  return JSON.stringify([turn.tool.name, Object.entries(turn.tool.args).sort(), turn.exitCode, turn.diff, output, turn.testStatus]);
+const testOutput = new WeakMap<TraceTurn, string>();
+
+function normalizedTestOutput(turn: TraceTurn) {
+  const cached = testOutput.get(turn);
+  if (cached !== undefined) return cached;
+  const output = stableTap(turn.output);
+  if (Object.isFrozen(turn)) testOutput.set(turn, output);
+  return output;
+}
+
+function sameTurn(left: TraceTurn, right: TraceTurn) {
+  if (left.tool.name !== right.tool.name || left.exitCode !== right.exitCode ||
+      left.diff !== right.diff || left.testStatus !== right.testStatus) return false;
+  const args = Object.keys(left.tool.args);
+  if (args.length !== Object.keys(right.tool.args).length ||
+      args.some(key => !Object.hasOwn(right.tool.args, key) || left.tool.args[key] !== right.tool.args[key])) return false;
+  return left.output === right.output ||
+    (left.tool.name === 'run_tests' && normalizedTestOutput(left) === normalizedTestOutput(right));
 }
 
 function firstDivergence(a: TraceTurn[], b: TraceTurn[]) {
@@ -33,7 +45,7 @@ function firstDivergence(a: TraceTurn[], b: TraceTurn[]) {
     const left = a[index];
     const right = b[index];
     if (left === right) continue;
-    if (!left || !right || left.tool.name !== right.tool.name || signature(left) !== signature(right)) return index + 1;
+    if (!left || !right || !sameTurn(left, right)) return index + 1;
   }
   return null;
 }

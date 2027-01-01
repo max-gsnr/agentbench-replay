@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { tap, type TestEvent } from 'node:test/reporters';
+import { types } from 'node:util';
 import vm from 'node:vm';
 
 const timeout = 1000;
@@ -40,26 +42,33 @@ export async function runFixture(source: string, tests: string) {
   context.fixtureMain = compileFixture(source, 'main.mjs').runInContext(context, { timeout });
   compileFixture(tests, 'main.test.mjs').runInContext(context, { timeout });
   if (!cases.length) throw new Error('No supported fixture tests');
-  const lines = ['TAP version 13'];
+  const events: TestEvent[] = [];
+  const record = (index: number, name: string, error?: Error & { cause: Error }) => {
+    const test = { nesting: 0, testNumber: index + 1, name };
+    events.push(error
+      ? { type: 'test:fail', data: { ...test, details: { duration_ms: 0, error } } }
+      : { type: 'test:pass', data: { ...test, details: { duration_ms: 0 } } });
+  };
   let pass = 0;
   for (const [index, item] of cases.entries()) {
-    const start = performance.now();
     context.fixtureCurrentTest = item.run;
     try {
       await invoke.runInContext(context, { timeout });
-      lines.push('ok ' + (index + 1) + ' - ' + item.name, '  ---');
+      record(index, item.name);
       pass++;
     } catch (error) {
-      const detail = error as { name?: string; message?: string; code?: string } | null | undefined;
-      if (detail?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
-      lines.push('not ok ' + (index + 1) + ' - ' + item.name, '  ---',
-        '  error: ' + JSON.stringify(detail?.message ?? String(error)),
-        '  name: ' + JSON.stringify(detail?.name ?? 'Error'));
+      if (!types.isNativeError(error) || ('code' in error && error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT')) throw error;
+      const failure = Object.assign(new Error(error.message, { cause: error }), {
+        code: 'ERR_TEST_FAILURE', failureType: 'testCodeFailure',
+      });
+      record(index, item.name, failure as Error & { cause: Error });
     }
-    lines.push('  duration_ms: ' + (performance.now() - start).toFixed(6), '  ...');
   }
   const failed = cases.length - pass;
-  lines.push('1..' + cases.length, '# tests ' + cases.length, '# suites 0', '# pass ' + pass, '# fail ' + failed,
-    '# cancelled 0', '# skipped 0', '# todo 0');
-  return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output: lines.join('\n') };
+  async function* entries() { yield* events; }
+  let output = '';
+  for await (const chunk of tap(entries())) output += chunk;
+  output += ['1..' + cases.length, '# tests ' + cases.length, '# suites 0', '# pass ' + pass, '# fail ' + failed,
+    '# cancelled 0', '# skipped 0', '# todo 0'].join('\n');
+  return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output };
 }

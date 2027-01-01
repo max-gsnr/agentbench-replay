@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 
+/** Hits return the loader's shared value. Callers must treat it as read-only or copy it before mutation. */
 export class FileCache<T> {
   private readonly entries = new Map<string, { version: string; size: number; value: T }>();
   private bytes = 0;
