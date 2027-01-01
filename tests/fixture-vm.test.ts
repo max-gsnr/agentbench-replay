@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runEval } from '../src/harness/runner.js';
+import { TestWorker } from '../src/harness/test-worker.js';
 import { Workspace } from '../src/harness/tools.js';
-import { suite } from '../src/tasks/suite.js';
+import { scriptedEdit, suite } from '../src/tasks/suite.js';
 
 function tap(output: string) {
   return output.split('\n').filter(line => /^(TAP version |(?:not )?ok \d+ - |# (?:tests|pass|fail) )/.test(line));
@@ -26,10 +30,10 @@ test('bundled VM runs preserve native TAP outcomes, test names and counts', asyn
         assert.equal(actual.exitCode, expected.exitCode, task.taskId);
         assert.deepEqual(tap(actual.output), tap(expected.output), task.taskId);
         assert.match(actual.output, /^# tests 2$/m, task.taskId);
-        if (['json-patch-rfc6902', 'ast-import-resolver'].includes(task.taskId)) {
-          assert.match(actual.output, /^# duration_ms /m, task.taskId);
-        } else {
+        if (!['json-patch-rfc6902', 'ast-import-resolver'].includes(task.taskId)) {
           assert.doesNotMatch(actual.output, /^# duration_ms /m, task.taskId);
+        } else {
+          assert.match(actual.output, /^# duration_ms /m, task.taskId);
         }
         assert.match(expected.output, /^# duration_ms /m, task.taskId);
         assert.deepEqual(task.turns.filter(turn => turn.tool.name === 'lsp_diagnostics').map(turn => [turn.exitCode, turn.output]),
@@ -40,6 +44,67 @@ test('bundled VM runs preserve native TAP outcomes, test names and counts', asyn
     if (env === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
     else process.env.AGENTBENCH_SUBPROCESS_TESTS = env;
   }
+});
+
+test('every bundled starter and complete fix agrees with native TAP', async () => {
+  const old = process.env.AGENTBENCH_SUBPROCESS_TESTS;
+  try {
+    for (const task of suite) {
+      const config = task.id === 'semver-range-parser' ? 'baseline-grep-v1' : 'ast-lsp-v2';
+      for (const fixed of [false, true]) {
+        const workspace = await Workspace.create(task, true);
+        try {
+          if (fixed) {
+            const plan = scriptedEdit(task.id, config);
+            assert.equal(plan.partial, false);
+            for (const edit of plan.edits) {
+              assert.equal((await workspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
+            }
+          }
+          delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+          const fast = await workspace.run('run_tests', {});
+          process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
+          const native = await workspace.run('run_tests', {});
+          const label = task.id + (fixed ? ' fixed' : ' starter');
+          assert.equal(fast.exitCode, native.exitCode, label);
+          assert.equal(fast.testStatus, fixed ? 'passed' : 'failed', label);
+          assert.equal(fast.testStatus, native.testStatus, label);
+          assert.deepEqual(tap(fast.output), tap(native.output), label);
+        } finally {
+          await workspace.close();
+          delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+        }
+      }
+    }
+  } finally {
+    if (old !== undefined) process.env.AGENTBENCH_SUBPROCESS_TESTS = old;
+  }
+});
+
+test('fresh workers contain infinite loops, throws and abrupt exits without poisoning a later test', { timeout: 5000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentbench-worker-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const run = async (body: string, timeout = 1500) => {
+    const file = join(dir, 'main.test.mjs');
+    await writeFile(file, "import test from 'node:test';\n" + body);
+    let output = '';
+    const collect = (text: string) => { output += text; };
+    const worker = new TestWorker();
+    try {
+      const start = performance.now();
+      const code = await worker.run(file, timeout, collect, collect);
+      return { code, output, elapsed: performance.now() - start };
+    } finally { await worker.close(); }
+  };
+  const hung = await run("test('hangs', () => { while (true) {} });", 500);
+  assert.equal(hung.code, 124);
+  assert.ok(hung.elapsed < 1500, 'Timeout should not stall the harness');
+  assert.match((await run("test('throws', () => { throw Error('sentinel'); });")).output, /not ok 1 - throws[\s\S]*sentinel/);
+  assert.match((await run("test('leaves state', () => { globalThis.testSentinel = true; });")).output, /ok 1 - leaves state/);
+  assert.equal((await run('process.exit(7);')).code, 7);
+  const later = await run("test('healthy', () => { if (globalThis.testSentinel) throw Error('worker state leaked'); });");
+  assert.equal(later.code, 0);
+  assert.match(later.output, /ok 1 - healthy/);
 });
 
 test('uncertified bytes retain native ESM diagnostics and native test execution', async () => {

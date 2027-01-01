@@ -8,12 +8,13 @@ import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
 import { compileFixture, runFixture } from './fixture-vm.js';
 import { scriptedEdit, suite } from '../tasks/suite.js';
+import { TestWorker } from './test-worker.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
-// Fixtures requiring host-realm APIs keep the native runner.
+// Fixtures requiring host-realm APIs use a fresh Node test worker.
 const vmFixtures = new Set([
   'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
   'sql-builder-escape', 'async-dag-scheduler',
@@ -73,6 +74,8 @@ function node(args: string[], cwd: string, onStdout?: (text: string) => void): P
 }
 
 export class Workspace {
+  private worker?: TestWorker;
+
   private constructor(private readonly cwd: string, private readonly paths: string[], private readonly scripted?: EvalTask) {}
 
   static async create(task: EvalTask, scripted = false) {
@@ -85,20 +88,29 @@ export class Workspace {
       }
       await mkdir(join(cwd, 'node_modules'));
       await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
-      return new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
+      const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
+      if (workspace.scripted && !vmFixtures.has(task.id) && workspace.useFastTests() &&
+          process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1') workspace.worker = new TestWorker();
+      return workspace;
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
       throw error;
     }
   }
 
-  close() {
-    return rm(this.cwd, { recursive: true, force: true });
+  async close() {
+    try { await this.worker?.close(); }
+    finally { await rm(this.cwd, { recursive: true, force: true }); }
+  }
+
+  private useFastTests() {
+    return !!this.scripted && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1';
   }
 
   private trustedSource(source: string) {
     const task = this.scripted;
     if (!task) return false;
+    if (source === task.files['main.mjs']) return true;
     return (['baseline-grep-v1', 'ast-lsp-v2'] as const).some(config => {
       let expected = task.files['main.mjs'];
       for (const { match, replacement } of scriptedEdit(task.id, config).edits) {
@@ -178,11 +190,32 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
-          if (this.scripted && vmFixtures.has(this.scripted.id) && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1') {
+          if (this.scripted && this.useFastTests()) {
             const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
             if (tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source)) {
-              try { return await runFixture(source, tests); }
-              catch { /* Unsupported fixture: use the native test runner. */ }
+              const starterDag = this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
+              if (vmFixtures.has(this.scripted.id) && !starterDag) {
+                try { return await runFixture(source, tests); }
+                catch { /* Unsupported fixture: use the native test runner. */ }
+              } else {
+                const worker = this.worker ?? new TestWorker();
+                this.worker = undefined;
+                const summary = tapSummary();
+                let output = '';
+                let truncated = false;
+                const collect = (text: string) => {
+                  truncated ||= output.length + text.length > outputLimit;
+                  output += text.slice(0, Math.max(0, outputLimit - output.length));
+                };
+                const code = await worker.run(join(this.cwd, 'main.test.mjs'), testTimeout, text => {
+                  summary.collect(text);
+                  collect(text);
+                }, collect);
+                const passed = code === 0 && summary.passed();
+                return { exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed',
+                  output: output.replaceAll(this.cwd, '<workspace>').trimEnd() +
+                    (truncated ? '\n[output truncated]' : '') + (code === 124 ? '\n[command timed out]' : '') };
+              }
             }
           }
           const summary = tapSummary();
