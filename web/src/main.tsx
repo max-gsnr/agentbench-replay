@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
-import { turnUnverifiedReasons } from '../../src/harness/diff';
+import { turnUnverifiedReasons, validContextItem } from '../../src/harness/diff';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
@@ -441,6 +441,7 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
   const turns = trace?.turns.slice(0, step) ?? [];
   const turn = trace?.turns[step - 1];
   const unverified = turn ? turnUnverifiedReasons(turn) : [];
+  const context = Array.isArray(turn?.context) ? turn.context.filter(validContextItem) : [];
   const patch = turn?.diff;
   const patchLines = useMemo(() => patch?.replace(/\n$/, '').split('\n'), [patch]);
   const totalTokens = turns.reduce((sum, item) => sum + item.tokens, 0).toLocaleString('en-US');
@@ -458,8 +459,8 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
     </div>
     {!turn ? <p className="missing-turn">This run has no turn at this step.</p> : <div className="turn-detail">
-      <section><h4>Retrieved context</h4>{turn.context.length ? <div className="context">
-        {turn.context.map((item, i) => <details key={i}><summary>{item.file} <span>{item.label}</span></summary><pre>{item.content}</pre></details>)}
+      <section><h4>Retrieved context</h4>{context.length ? <div className="context">
+        {context.map((item, i) => <details key={i}><summary>{item.file} <span>{item.label}</span></summary><pre>{item.content}</pre></details>)}
       </div> : <p className="muted">No context retrieved on this turn.</p>}</section>
       <section><h4>Agent thought</h4><p>{turn.thought}</p></section>
       <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre className="tool-args">{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>

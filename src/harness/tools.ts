@@ -193,6 +193,7 @@ function node(args: string[], cwd: string): Promise<Result> {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
+    let invalid = false;
     let truncated = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
@@ -200,18 +201,33 @@ function node(args: string[], cwd: string): Promise<Result> {
       truncated ||= output.length + text.length > outputLimit;
       if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
     };
-    child.stdout.setEncoding('utf8').on('data', collect);
-    child.stderr.setEncoding('utf8').on('data', collect);
+    const decoders = [child.stdout, child.stderr].map(stream => {
+      const decoder = new StringDecoder('utf8');
+      const validator = new TextDecoder('utf-8', { fatal: true });
+      stream.on('data', (bytes: Buffer) => {
+        if (!invalid) {
+          try { validator.decode(bytes, { stream: true }); } catch { invalid = true; }
+        }
+        collect(decoder.write(bytes));
+      });
+      return () => {
+        if (!invalid) {
+          try { validator.decode(); } catch { invalid = true; }
+        }
+        collect(decoder.end());
+      };
+    });
     child.on('error', error => {
       clearTimeout(timer);
       resolve({ output: error.message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] });
     });
     child.on('close', code => {
       clearTimeout(timer);
+      for (const finish of decoders) finish();
       const outputSegments = workspaceSegments(output, cwd) ?? (output || code !== 0 ? [output] : undefined);
       const unverifiedReasons = [
         ...(truncated ? ['syntax-check output truncated'] : []),
-        ...(output.includes('\uFFFD') ? ['syntax-check output may contain undecodable bytes'] : []),
+        ...(invalid ? ['syntax-check output contains undecodable bytes'] : []),
         ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
       ];
       resolve({
