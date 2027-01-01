@@ -327,6 +327,7 @@ function App() {
                 </div>
                 <span className="step-count">TURN <b>{String(step).padStart(2, '0')}</b> / {String(max).padStart(2, '0')}</span>
                 <button disabled={!task.firstDivergence} onClick={() => task.firstDivergence && seek(task.firstDivergence)}>↗ Jump to Divergence{task.firstDivergence ? ' · ' + task.firstDivergence : ''}</button>
+                {task.firstUnverified !== null && <button onClick={() => seek(task.firstUnverified!)}>↗ Unverified · {task.firstUnverified}</button>}
               </div>
               <input className="scrubber" aria-label="Scrub trace turns" type="range" min={1} max={max} value={step} onChange={event => seek(Number(event.target.value))} />
               <div className="turns">
@@ -413,7 +414,7 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
         <p className="table-hint">↔ Scroll for more columns</p>
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Task comparison table">
           <table>
-            <thead><tr><th>Task</th><th>Outcome</th><th>Δ Tokens</th><th>Δ Latency</th><th>Δ Turns</th><th><span className="sr-only">Open trace</span></th></tr></thead>
+            <thead><tr><th>Task</th><th>Outcome</th><th>Comparison</th><th>Δ Tokens</th><th>Δ Latency</th><th>Δ Turns</th><th><span className="sr-only">Open trace</span></th></tr></thead>
             <tbody>{visible.map(item => <TaskRow key={item.taskId} item={item} open={openTask} />)}</tbody>
           </table>
         </div>
@@ -427,6 +428,7 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
   return <tr>
     <th scope="row"><button className="task-link" onClick={() => open(item.taskId)}><strong>{item.title}</strong><code>{item.taskId}</code></button></th>
     <td><OutcomeBadge outcome={item.outcome} /></td>
+    <td>{item.comparison}{item.comparison === 'unverified' && item.firstDivergence !== null ? ' (differences found)' : ''}</td>
     <td className="mono">{value(item.delta.tokens)}</td>
     <td className="mono">{value(item.delta.latencyMs, ' ms')}</td>
     <td className="mono">{value(item.delta.turns)}</td>
@@ -459,7 +461,12 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       </div> : <p className="muted">No context retrieved on this turn.</p>}</section>
       <section><h4>Agent thought</h4><p>{turn.thought}</p></section>
       <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre className="tool-args">{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>
-      <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4><pre>{turn.output || '(no output)'}</pre></section>
+      <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4>
+        {turn.tool.name === 'run_tests' && (!turn.testOutput?.canonical || !!turn.testOutput.unverified?.length) &&
+          <p>Unverified: {turn.testOutput?.unverified?.join('; ') || 'recording lacks comparison metadata'}</p>}
+        <pre>{turn.output || '(no output)'}</pre>
+        {turn.testOutput?.authored && <details><summary>Assertion message as received</summary><pre>{turn.testOutput.authored}</pre></details>}
+      </section>
       {patch && <section><h4>Unified file diff</h4><pre className="patch" tabIndex={0}>{patchLines?.map((line, index) =>
         <span key={index} className={line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line || ' '}</span>
       )}</pre></section>}

@@ -1,5 +1,6 @@
 export type ConfigId = 'baseline-grep-v1' | 'ast-lsp-v2' | 'openai-compatible';
 export type ToolName = 'list_files' | 'read_file' | 'grep_search' | 'ast_chunk_search' | 'lsp_diagnostics' | 'apply_edit' | 'run_tests';
+export type Comparison = 'equal' | 'different' | 'unverified';
 
 export interface EvalTask {
   id: string;
@@ -25,7 +26,8 @@ export interface TraceTurn {
   cost: number;
   latencyMs: number;
   testStatus?: 'passed' | 'failed';
-  testOutput?: { report: string; stdout: string; stderr: string; incomplete: string; stdoutBytes?: string; stderrBytes?: string };
+  testOutput?: { report: string; stdout: string; stderr: string; incomplete: string; stdoutBytes?: string; stderrBytes?: string;
+    unverified?: string[]; canonical?: string[]; results?: string; authored?: string };
 }
 export interface TaskTrace {
   taskId: string;
@@ -62,6 +64,8 @@ export interface TaskDiff {
   title: string;
   outcome: Outcome;
   firstDivergence: number | null;
+  comparison: Comparison;
+  firstUnverified: number | null;
   delta: { tokens: number; cost: number; latencyMs: number; turns: number };
 }
 export interface RunDiff {

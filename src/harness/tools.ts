@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -11,7 +12,7 @@ import type { EvalTask, ToolName, TraceTurn } from '../types.js';
 import { compileFixture, runFixture } from './fixture-vm.js';
 import { scriptedEdit, suite } from '../tasks/suite.js';
 import { TestWorker } from './test-worker.js';
-import { childReporter } from './test-reporter.js';
+import { childReporter, type ReportRecord } from './test-reporter.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
@@ -92,13 +93,48 @@ function captureStream() {
   };
 }
 
+function reportRecords() {
+  const canonical = capture(), authored = capture();
+  const reasons = new Set<string>();
+  let results = '';
+  return {
+    write(value: ReportRecord) {
+      if ('result' in value) results += value.result;
+      else if ('canonical' in value) canonical.write(value.canonical + '\n');
+      else if ('authored' in value) authored.write(JSON.stringify(value.authored) + '\n');
+      else reasons.add(value.unverified);
+    },
+    close(overflow: boolean, complete: boolean) {
+      const data = canonical.close(), text = authored.close();
+      if (data.digest) reasons.add('canonical diagnostics truncated');
+      if (text.digest) reasons.add('authored messages truncated');
+      if (overflow) reasons.add('report truncated');
+      if (!complete) reasons.add('summary not delivered');
+      return { canonical: data.prefix.trimEnd().split('\n').filter(Boolean),
+        ...(results && { results: results.trimEnd() }),
+        ...(text.prefix && { authored: text.prefix }),
+        unverified: [...reasons].sort() };
+    },
+  };
+}
+
 function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = '',
-  stdoutBytes?: string, stderrBytes?: string): Result {
+  stdoutBytes?: string, stderrBytes?: string, records?: ReturnType<typeof reportRecords>, complete = false): Result {
   const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
+  const reportOverflow = Boolean(digest.split(':')[2]);
+  const outputOverflow = Boolean(digest || stdout.length + stderr.length + report.length > outputLimit);
+  const metadata = records?.close(reportOverflow, complete);
   const output = [stdout, stderr, report].join('').slice(0, outputLimit) +
-    ((digest || stdout.length + stderr.length + report.length > outputLimit) ? '\n[output truncated]' : '') +
+    (outputOverflow ? '\n[output truncated]' : '') +
+    (outputOverflow && metadata?.results ? '\n[retained test results]\n' + metadata.results : '') +
     (code === 124 ? '\n[command timed out]' : '');
-  return { output, testOutput: { report, stdout, stderr, incomplete: incomplete + digest,
+  if (metadata) {
+    if (outputOverflow) metadata.unverified.push('captured output truncated');
+    if (code === 124) metadata.unverified.push('command timed out');
+    if (stdoutBytes || stderrBytes) metadata.unverified.push('output includes undecodable bytes');
+  }
+  const retained = reportOverflow && metadata?.results ? report + '\n[report truncated; retained test results]\n' + metadata.results : report;
+  return { output, testOutput: { report: retained, stdout, stderr, incomplete: incomplete + digest, ...metadata,
     ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }) },
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
@@ -114,21 +150,29 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
       stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
     });
     const stdout = captureStream(), stderr = captureStream(), report = capture();
-    let passed = false;
+    const records = reportRecords();
+    let passed = false, complete = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
     child.stdout!.on('data', stdout.write);
     child.stderr!.on('data', stderr.write);
     (child.stdio[3] as NodeJS.ReadableStream).setEncoding('utf8').on('data', report.write);
-    child.stdio[4]!.on('data', () => { passed = true; });
-    child.on('error', error => { clearTimeout(timer); resolve(testResult(1, false, '', '', error.message)); });
+    createInterface({ input: child.stdio[4] as NodeJS.ReadableStream }).on('line', line => {
+      try {
+        const value = JSON.parse(line);
+        if (typeof value === 'boolean') { passed = value; complete = true; }
+        else records.write(value);
+      } catch { records.write({ unverified: 'invalid reporter record' }); }
+    });
+    child.on('error', error => { clearTimeout(timer); resolve(testResult(1, false, '', '', error.message,
+      '', undefined, undefined, records)); });
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
         c.prefix.trimEnd(), a.prefix, normalizeDagStderr ? b.prefix.replaceAll(cwd, '<workspace>') : b.prefix,
         [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-        a.invalidBytes, b.invalidBytes));
+        a.invalidBytes, b.invalidBytes, records, complete));
     });
   });
 }
@@ -288,7 +332,12 @@ export class Workspace {
               if (vmFixtures.has(this.scripted.id) && !starterDag) {
                 try {
                   const result = await runFixture(source, tests);
-                  return testResult(result.exitCode, result.exitCode === 0, result.output);
+                  const records = reportRecords(), report = capture();
+                  for (const value of result.records) records.write(value);
+                  report.write(result.output);
+                  const c = report.close();
+                  return testResult(result.exitCode, result.exitCode === 0, c.prefix, '', '', c.digest ? '::' + c.digest : '',
+                    undefined, undefined, records, true);
                 }
                 catch { /* Unsupported fixture: use the native test runner. */ }
               } else if (!starterDag) {
@@ -307,19 +356,20 @@ export class Workspace {
                 const worker = this.worker ?? new TestWorker();
                 this.worker = undefined;
                 const stdout = captureStream(), stderr = captureStream(), report = capture();
-                let passed = false;
+                const records = reportRecords();
+                let passed = false, complete = false;
                 let code: number;
                 try {
                   code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write,
-                    text => stderr.write(Buffer.from(text)), parser, value => { passed = value; },
-                    { stdout: stdout.write, stderr: stderr.write });
+                    text => stderr.write(Buffer.from(text)), parser, value => { passed = value; complete = true; },
+                    { stdout: stdout.write, stderr: stderr.write }, records.write);
                 } finally {
                   if (parser) await rm(testDir, { recursive: true, force: true });
                 }
                 const a = stdout.close(), b = stderr.close(), c = report.close();
                 return testResult(code, code === 0 && passed, c.prefix.trimEnd(), a.prefix, b.prefix,
                   [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-                  a.invalidBytes, b.invalidBytes);
+                  a.invalidBytes, b.invalidBytes, records, complete);
               }
             }
           }

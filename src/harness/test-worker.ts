@@ -1,6 +1,6 @@
 import { dirname } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
-import { reporterSource } from './test-reporter.js';
+import { reporterSource, type ReportRecord } from './test-reporter.js';
 
 const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSource + `
   import { once } from 'node:events';
@@ -23,7 +23,7 @@ const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSourc
   const source = run({ files: [file], isolation: 'none' });
   const summary = ({counts}) => parentPort.postMessage(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0);
   const log = (channel, message) => (channel === 'stdout' ? process.stdout : process.stderr).write(message);
-  for await (const chunk of renderTests(source, summary, log, dirname(file))) {
+  for await (const chunk of renderTests(source, summary, log, dirname(file), value => parentPort.postMessage(value))) {
     parentPort.postMessage(String(chunk));
   }
 `));
@@ -51,10 +51,11 @@ export class TestWorker {
 
   async run(file: string, timeout: number, stdout: (text: string) => void, stderr: (text: string) => void,
     parseImports?: (file: string, source: string) => string[], summary?: (passed: boolean) => void,
-    streams?: { stdout: (bytes: Buffer) => void; stderr: (bytes: Buffer) => void }) {
-    this.worker.on('message', (message: string | boolean) => {
+    streams?: { stdout: (bytes: Buffer) => void; stderr: (bytes: Buffer) => void }, record?: (value: ReportRecord) => void) {
+    this.worker.on('message', (message: string | boolean | ReportRecord) => {
       if (typeof message === 'string') stdout(message);
-      else summary?.(message);
+      else if (typeof message === 'boolean') summary?.(message);
+      else record?.(message);
     });
     if (streams) {
       this.worker.stdout.on('data', streams.stdout);

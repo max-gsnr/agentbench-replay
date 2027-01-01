@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { TestEvent } from 'node:test/reporters';
 import { types } from 'node:util';
 import vm from 'node:vm';
-import { renderTests } from './test-reporter.js';
+import { renderTests, type ReportRecord } from './test-reporter.js';
 
 const timeout = 1000;
 const invoke = new vm.Script('fixtureCurrentTest()', { filename: 'fixture-vm' });
@@ -66,10 +66,16 @@ export async function runFixture(source: string, tests: string) {
     }
   }
   const failed = cases.length - pass;
-  async function* entries() { yield* events; }
+  const counts = { tests: cases.length, suites: 0, passed: pass, failed, cancelled: 0, skipped: 0, todo: 0, topLevel: cases.length };
+  async function* entries(): AsyncIterable<TestEvent> {
+    yield* events;
+    yield { type: 'test:plan', data: { nesting: 0, count: cases.length } };
+    for (const message of ['tests ' + counts.tests, 'suites 0', 'pass ' + pass, 'fail ' + failed,
+      'cancelled 0', 'skipped 0', 'todo 0']) yield { type: 'test:diagnostic', data: { nesting: 0, level: 'info', message } };
+    yield { type: 'test:summary', data: { counts, duration_ms: 0, success: !failed, file: undefined } };
+  }
+  const records: ReportRecord[] = [];
   let output = '';
-  for await (const chunk of renderTests(entries(), () => {}, () => {})) output += chunk;
-  output += ['1..' + cases.length, '# tests ' + cases.length, '# suites 0', '# pass ' + pass, '# fail ' + failed,
-    '# cancelled 0', '# skipped 0', '# todo 0'].join('\n');
-  return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output };
+  for await (const chunk of renderTests(entries(), () => {}, () => {}, undefined, value => records.push(value))) output += chunk;
+  return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output: output.trimEnd(), records };
 }

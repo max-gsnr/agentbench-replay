@@ -1,14 +1,64 @@
-import { createHash } from 'node:crypto';
+import { AssertionError } from 'node:assert';
 import { sep } from 'node:path';
 import { tap, type TestEvent } from 'node:test/reporters';
 import { pathToFileURL } from 'node:url';
 import { inspect, types } from 'node:util';
 
 type Summary = Extract<TestEvent, { type: 'test:summary' }>['data'];
+export type ReportRecord = { result: string } | { canonical: string } | { unverified: string } | { authored: string };
 
 // The same module is embedded in loader-free workers and permission-limited children.
 const implementation = String.raw`
-function describeFailure(error, workspace, nesting) {
+const loadBuiltin = process.getBuiltinModule.bind(process);
+const nativeStack = Object.getOwnPropertyDescriptor(new Error(), 'stack');
+const prepareStackTrace = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')?.value;
+const replayPrototypes = new Map([
+  Object.prototype, Array.prototype, Error.prototype, TypeError.prototype, RangeError.prototype,
+  SyntaxError.prototype, ReferenceError.prototype, URIError.prototype, EvalError.prototype, AggregateError.prototype,
+].map(proto => [proto, [Reflect.getPrototypeOf(proto), Object.getOwnPropertyDescriptors(proto)]]));
+
+function matchesGeneratedMessage(message, actual, expected, operator, diff) {
+  if (typeof operator !== 'string' || (diff !== undefined && diff !== 'simple' && diff !== 'full')) return false;
+  const seen = new WeakSet();
+  let remaining = 512;
+  const safeToInspect = (value, depth = 0) => {
+    if (--remaining < 0 || depth > 40 || typeof value === 'function' || types.isProxy(value)) return false;
+    if (typeof value === 'string') return value.length <= 8192;
+    if (value === null || typeof value !== 'object' || seen.has(value)) return true;
+    const proto = Reflect.getPrototypeOf(value);
+    const nativeError = types.isNativeError(value);
+    if (proto === null || proto === Object.prototype) {
+      if (nativeError || types.isArgumentsObject(value) || types.isModuleNamespaceObject(value)) return false;
+    } else if (!(proto === Array.prototype && Array.isArray(value)) &&
+      !(nativeError && replayPrototypes.has(proto) && proto !== Array.prototype)) return false;
+    seen.add(value);
+    for (const key of Reflect.ownKeys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if ('value' in descriptor) {
+        if (!safeToInspect(descriptor.value, depth + 1)) return false;
+      } else if (!(nativeError && key === 'stack' && !descriptor.enumerable &&
+        descriptor.get === nativeStack?.get && descriptor.set === nativeStack?.set)) return false;
+    }
+    return true;
+  };
+  try {
+    if (Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace')?.value !== prepareStackTrace ||
+        typeof Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit')?.value !== 'number') return false;
+    for (const [proto, [parent, before]] of replayPrototypes) {
+      if (Reflect.getPrototypeOf(proto) !== parent) return false;
+      const after = Object.getOwnPropertyDescriptors(proto);
+      const keys = Reflect.ownKeys(before);
+      if (keys.length !== Reflect.ownKeys(after).length || keys.some(key => !Object.hasOwn(after, key) ||
+        Reflect.ownKeys(before[key]).some(field => !Object.is(before[key][field], after[key][field])))) return false;
+    }
+    return safeToInspect(actual) && safeToInspect(expected) &&
+      new AssertionError({ actual, expected, operator, diff }).message === message;
+  } catch {
+    return false;
+  }
+}
+
+function describeFailure(error, workspace, nesting, record) {
   const unreadable = Symbol('unreadable');
   const safely = (read, fallback = unreadable) => {
     try { return read(); } catch { return fallback; }
@@ -16,12 +66,28 @@ function describeFailure(error, workspace, nesting) {
   const read = (value, key) => value !== null && typeof value === 'object' && !types.isProxy(value)
     ? safely(() => Reflect.get(value, key)) : unreadable;
   const seen = new WeakMap();
+  const symbols = new Map();
+  const tags = new WeakMap();
+  const reasons = new Set();
   let remaining = 512, reference = 0, derived = 0;
   const fields = ['name', 'message', 'code', 'url', 'actual', 'expected', 'operator', 'generatedMessage', 'failureType', 'diff', 'cause', 'errors'];
   const isObject = value => value !== null && typeof value === 'object';
-  const display = value => inspect(value, { colors: false, customInspect: false, depth: Infinity, breakLength: 80 });
-  const marker = (text, detail = true) => ({ '[Diagnostic]': text, ...(detail === true ? {} : { detail }) });
-  const keyName = key => typeof key === 'symbol' ? '[Symbol key] ' + String(key) :
+  const display = value => inspect(value, { colors: false, customInspect: false, depth: Infinity,
+    maxArrayLength: Infinity, maxStringLength: Infinity, breakLength: 80 });
+  const tag = (value, kind) => { tags.set(value, kind); return value; };
+  const marker = (text, detail = true) => {
+    if (!text.startsWith('[Reference #') && text !== '[Symbol value]') reasons.add(text);
+    return tag({ '[Diagnostic]': text, ...(detail === true ? {} : { detail }) }, 'marker');
+  };
+  const symbolName = value => {
+    const registry = Symbol.keyFor(value);
+    if (registry !== undefined) return 'global ' + JSON.stringify(registry);
+    if (!symbols.has(value)) symbols.set(value, symbols.size + 1);
+    // Local identity is relative to this graph, not comparable across processes.
+    reasons.add('local symbol identity');
+    return 'local ' + symbols.get(value) + ' ' + JSON.stringify(value.description);
+  };
+  const keyName = key => typeof key === 'symbol' ? '[Symbol key] ' + symbolName(key) :
     key.startsWith('[') ? '[' + key : key;
   const projectBranch = (item, depth, siblings) => {
     const reserve = Math.min(remaining >> 1, siblings * 16);
@@ -35,15 +101,16 @@ function describeFailure(error, workspace, nesting) {
     catch { derived++; return marker('[Unreadable value]'); }
   };
   const projectValue = (value, depth) => {
-    if (--remaining < 0 || depth > 24) { derived++; return marker('[Diagnostic limit]'); }
+    if (--remaining < 0 || depth > 40) { derived++; return marker('[Diagnostic limit]'); }
     if (value === unreadable) { derived++; return marker('[Unreadable property]'); }
-    if (typeof value === 'symbol') return marker('[Symbol value]', String(value));
+    if (typeof value === 'symbol') return marker('[Symbol value]', symbolName(value));
     if (typeof value === 'function') return marker('[Function]');
     if (!isObject(value)) {
       if (typeof value !== 'string' || value.length <= 8192) return value;
       derived++;
       return marker('[String truncated]', {
-        prefix: value.slice(0, 8192), length: value.length, digest: createHash('sha256').update(value, 'utf16le').digest('hex'),
+        prefix: value.slice(0, 8192), length: value.length,
+        digest: loadBuiltin('node:crypto').createHash('sha256').update(value, 'utf16le').digest('hex'),
       });
     }
     if (types.isProxy(value)) { derived++; return marker('[Proxy not inspected]'); }
@@ -54,11 +121,16 @@ function describeFailure(error, workspace, nesting) {
     const array = Array.isArray(value), map = types.isMap(value), set = types.isSet(value);
     const regexp = types.isRegExp(value), date = types.isDate(value);
     const kind = array ? 'Array' : map ? 'Map' : set ? 'Set' : regexp ? 'RegExp' : date ? 'Date' : '';
-    const proto = kind && safely(() => Reflect.getPrototypeOf(value), null);
+    const proto = safely(() => Reflect.getPrototypeOf(value));
+    if (!kind && !isError && proto !== null &&
+      (types.isProxy(proto) || safely(() => Reflect.getPrototypeOf(proto)) !== null)) reasons.add('unsupported object prototype');
     const ctor = proto && read(proto, 'constructor');
     const label = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name')) : '';
     const name = typeof label === 'string' ? label : '';
-    if (kind && (label !== name || ctor === unreadable)) result['[Constructor name]'] = marker('[Unreadable property]');
+    if (!kind) tag(result, isError ? ['error', name] : proto === null ? 'null prototype' : 'object');
+    if (kind && (label !== name || ctor === unreadable || types.isProxy(ctor))) result['[Constructor name]'] = marker('[Unreadable property]');
+    if (kind && name && name !== kind || isError && !['Error', 'AggregateError', 'AssertionError', 'TypeError', 'RangeError',
+      'SyntaxError', 'ReferenceError', 'URIError', 'EvalError'].includes(name)) reasons.add('unsupported subclass state');
     if (isError || map || set || regexp || date || array && name && name !== 'Array') derived++;
     const entries = [];
     if (map || set) {
@@ -76,7 +148,7 @@ function describeFailure(error, workspace, nesting) {
     let deferred, assertions, message;
     for (const key of isError ? new Set([...fields, ...keys]) : keys) {
       if (isError && key === 'stack' || array && key === 'length') continue;
-      if (remaining <= 0 || ++visited > 512) { result['[Diagnostic limit]'] = true; derived++; break; }
+      if (remaining <= 0 || ++visited > 512) { result['[Diagnostic limit]'] = marker('[Diagnostic limit]'); derived++; break; }
       const item = key === 'code' && isError ? code : read(value, key);
       if (isError && fields.includes(key) && item === undefined && !keys.includes(key)) continue;
       if (isError && (key === 'actual' || key === 'expected')) {
@@ -113,15 +185,24 @@ function describeFailure(error, workspace, nesting) {
     }
     if (isError) {
       if (message !== undefined) {
-        if (regenerate && result.generatedMessage === true) message = 'Assertion failed';
-        else if (regenerate && message.endsWith('\n') &&
+        if (regenerate && result.generatedMessage === true) {
+          const actual = assertions.find(([key]) => key === 'actual')?.[1];
+          const expected = assertions.find(([key]) => key === 'expected')?.[1];
+          if (name !== 'AssertionError' || !matchesGeneratedMessage(message, actual, expected, result.operator, result.diff)) {
+            reasons.add('assertion message does not match reproducible generated text');
+            record({ authored: message });
+          }
+          message = 'Assertion failed';
+        } else if (message.endsWith('\n') &&
           ['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual'].includes(result.operator)) {
           const header = '\n+ actual - expected';
           for (let start = message.lastIndexOf(header); start >= 0;
             start = start === 0 ? -1 : message.lastIndexOf(header, start - 1)) {
             const suffix = message.slice(start + header.length);
             if (/^(?:\n\.\.\. Skipped lines)?\n\n/.test(suffix) && /^[+-] /m.test(suffix)) {
-              message = message.slice(0, start);
+              reasons.add('assertion message contains an unauthenticated diff');
+              record({ authored: message });
+              if (regenerate) message = message.slice(0, start);
               break;
             }
           }
@@ -129,7 +210,7 @@ function describeFailure(error, workspace, nesting) {
         result.message = project(message, depth + 1);
       }
       if (deferred) for (const [index, [key, item]] of deferred.entries()) {
-        if (remaining <= 0) { result['[Diagnostic limit]'] = true; derived++; break; }
+        if (remaining <= 0) { result['[Diagnostic limit]'] = marker('[Diagnostic limit]'); derived++; break; }
         result[keyName(key)] = projectBranch(item, depth + 1, deferred.length - index - 1);
       }
       return result;
@@ -143,11 +224,11 @@ function describeFailure(error, workspace, nesting) {
       if (length > 0 && !Object.hasOwn(result, String(length - 1))) {
         derived++;
         result.length = project(length, depth + 1);
-        return { [name || kind]: result };
+        return tag({ [name || kind]: result }, 'sparse array');
       }
-      return name && name !== 'Array' ? { [name]: result } : result;
+      return tag(name && name !== 'Array' ? { [name]: result } : result, 'array properties');
     }
-    if (map || set) return { [name || kind]: { entries, properties: result } };
+    if (map || set) return tag({ [name || kind]: { entries, properties: result } }, kind);
     if (regexp) {
       const readIntrinsic = key => Object.getOwnPropertyDescriptor(RegExp.prototype, key).get.call(value);
       const source = project(safely(() => readIntrinsic('source')), depth + 1);
@@ -156,9 +237,9 @@ function describeFailure(error, workspace, nesting) {
           ['dotAll', 's'], ['unicode', 'u'], ['unicodeSets', 'v'], ['sticky', 'y']];
         return letters.filter(([key]) => readIntrinsic(key)).map(([, letter]) => letter).join('');
       }), depth + 1);
-      return { [name || kind]: { source, flags, properties: result } };
+      return tag({ [name || kind]: { source, flags, properties: result } }, kind);
     }
-    if (date) return { [name || kind]: { time: project(safely(() => Date.prototype.getTime.call(value)), depth + 1), properties: result } };
+    if (date) return tag({ [name || kind]: { time: project(safely(() => Date.prototype.getTime.call(value)), depth + 1), properties: result } }, kind);
     return result;
   };
 
@@ -166,11 +247,24 @@ function describeFailure(error, workspace, nesting) {
   const unwrap = wrapper?.code === 'ERR_TEST_FAILURE' &&
     ['testCodeFailure', 'hookFailed', 'uncaughtException', 'unhandledRejection'].includes(wrapper.failureType);
   const details = unwrap ? wrapper.cause : wrapper;
+  const encode = value => {
+    if (isObject(value)) return [tags.get(value) ?? (Array.isArray(value) ? 'array' : 'record'),
+      Object.entries(value).map(([key, item]) => [key, encode(item)])];
+    return [typeof value, typeof value === 'number' && Object.is(value, -0) ? '-0' : String(value)];
+  };
+  if (unwrap) {
+    const { message, ...fields } = wrapper;
+    record({ canonical: JSON.stringify(['test runner failure', encode(fields)]) });
+  } else {
+    record({ canonical: JSON.stringify(encode(wrapper)) });
+  }
+  for (const reason of reasons) record({ unverified: reason });
   const data = details !== null && typeof details === 'object' && !Array.isArray(details) ? details : { message: details };
   const indent = '    '.repeat(nesting) + '  ';
   const lines = [indent + '---'];
   const field = (key, value, prefix = indent, expand = false) => {
     if (value === undefined) return;
+    if (!/^(?:[\w.-]+|-)$/u.test(key)) key = JSON.stringify(key);
     if (expand && isObject(value)) {
       lines.push(prefix + key + ':');
       for (const [key, item] of Object.entries(value)) field(key, item, prefix + '  ', true);
@@ -189,9 +283,12 @@ function describeFailure(error, workspace, nesting) {
   field('actual', data.actual, indent, true);
   field('operator', data.operator);
   field('url', data.url);
+  if (Object.hasOwn(data, 'failureType') && data !== wrapper) field('failureType', data.failureType);
   const extra = Object.create(null);
   for (const [key, value] of Object.entries(data)) {
-    if (!fields.includes(key) || key === 'cause' || key === 'errors') extra[key] = value;
+    if (!fields.includes(key) || key === 'cause' || key === 'errors' ||
+      (key === 'diff' || key === 'generatedMessage') && (data.code !== 'ERR_ASSERTION' || key === 'diff' &&
+        value !== 'simple' && value !== 'full' || key === 'generatedMessage' && typeof value !== 'boolean')) extra[key] = value;
   }
   if (Object.keys(extra).length) field('details', extra);
   lines.push(indent + '...');
@@ -207,7 +304,7 @@ function escapeTap(text) {
     char === '#' ? '\\#' : JSON.stringify(char).slice(1, -1));
 }
 
-async function* renderTests(source, reportSummary, log, workspace) {
+async function* renderTests(source, reportSummary, log, workspace, record = () => {}) {
   yield 'TAP version 13\n';
   let rootDiagnostics = [];
   for await (const event of source) {
@@ -231,6 +328,7 @@ async function* renderTests(source, reportSummary, log, workspace) {
         rootDiagnostics = counts;
       }
       reportSummary(data);
+      record({ result: counts.map(message => '# ' + message + '\n').join('') });
     }
     for (const message of rootDiagnostics) yield '# ' + escapeTap(message) + '\n';
     rootDiagnostics = [];
@@ -243,15 +341,23 @@ async function* renderTests(source, reportSummary, log, workspace) {
         if (typeof data[key] === 'string' && (data[key] || key === 'expectFailure')) line += ' ' + escapeTap(data[key]);
         break;
       }
+      record({ result: line + '\n' });
+      const identity = [data.testNumber, data.nesting, data.name, data.skip, data.todo, data.expectFailure, type];
+      record({ canonical: JSON.stringify(identity) });
       yield line + '\n';
       if (type === 'test:fail') {
         let description;
-        try { description = describeFailure(data.details.error, workspace, data.nesting); }
-        catch { description = '    '.repeat(data.nesting) + '# [Unavailable error description]\n'; }
+        try { description = describeFailure(data.details.error, workspace, data.nesting, record); }
+        catch {
+          record({ unverified: 'unavailable error description' });
+          description = '    '.repeat(data.nesting) + '# [Unavailable error description]\n';
+        }
         yield description;
       }
     } else if (type === 'test:plan') {
-      yield '    '.repeat(data.nesting) + '1..' + data.count + '\n';
+      const plan = '    '.repeat(data.nesting) + '1..' + data.count + '\n';
+      record({ result: plan });
+      yield plan;
     } else if (type === 'test:diagnostic' || type === 'test:log') {
       yield '    '.repeat(data.nesting) + '# ' + escapeTap(data.message) + '\n';
     } else if (type === 'test:coverage') {
@@ -267,24 +373,25 @@ async function* renderTests(source, reportSummary, log, workspace) {
 `;
 
 export const reporterSource = `
-  import { createHash } from 'node:crypto';
+  import { AssertionError } from 'node:assert';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
   import { pathToFileURL } from 'node:url';
   import { inspect, types } from 'node:util';
 ` + implementation;
 
-export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'createHash',
-  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect, createHash) as (
+export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
+  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect, AssertionError) as (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
-  log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string,
+  log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string, record?: (value: ReportRecord) => void,
 ) => AsyncIterable<string>;
 
-export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + `
+export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + String.raw`
   import { writeSync } from 'node:fs';
   export default async function* (source) {
     for await (const chunk of renderTests(source, ({counts}) => {
-      if (counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0) writeSync(4, '1');
-    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message), process.cwd())) writeSync(3, chunk);
+      writeSync(4, JSON.stringify(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0) + '\n');
+    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message), process.cwd(),
+    value => writeSync(4, JSON.stringify(value) + '\n'))) writeSync(3, chunk);
   }
 `);

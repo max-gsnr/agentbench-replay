@@ -1,4 +1,4 @@
-import type { EvalRun, Metrics, Outcome, RunDiff, TaskTrace, TraceTurn } from '../types.js';
+import type { Comparison, EvalRun, Metrics, Outcome, RunDiff, TaskTrace, TraceTurn } from '../types.js';
 import { stableTap } from './tap.js';
 
 function sum(): Metrics {
@@ -34,7 +34,9 @@ function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   const a = left.testOutput;
   const b = right.testOutput;
   if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete &&
-    a.stdoutBytes === b.stdoutBytes && a.stderrBytes === b.stderrBytes;
+    a.stdoutBytes === b.stdoutBytes && a.stderrBytes === b.stderrBytes &&
+    (!a.canonical || !b.canonical || JSON.stringify(a.canonical) === JSON.stringify(b.canonical)) &&
+    (!a.results || !b.results || a.results === b.results);
   if (a || b) {
     const structured = (a ?? b)!;
     const legacy = a ? right : left;
@@ -54,14 +56,20 @@ function sameTurn(left: TraceTurn, right: TraceTurn) {
   return left.tool.name === 'run_tests' ? sameTestOutput(left, right) : left.output === right.output;
 }
 
-function firstDivergence(a: TraceTurn[], b: TraceTurn[]) {
+function compareTurns(a: TraceTurn[], b: TraceTurn[]) {
+  let firstDivergence: number | null = null;
+  let firstUnverified: number | null = null;
   for (let index = 0; index < Math.max(a.length, b.length); index++) {
     const left = a[index];
     const right = b[index];
-    if (left === right) continue;
-    if (!left || !right || !sameTurn(left, right)) return index + 1;
+    if (!left || !right || !sameTurn(left, right)) firstDivergence ??= index + 1;
+    if ([left, right].some(turn => turn?.tool.name === 'run_tests' &&
+      (!turn.testOutput?.canonical || turn.testOutput.unverified?.length || turn.testOutput.incomplete))) {
+      firstUnverified ??= index + 1;
+    }
   }
-  return null;
+  const comparison: Comparison = firstUnverified !== null ? 'unverified' : firstDivergence !== null ? 'different' : 'equal';
+  return { comparison, firstDivergence, firstUnverified };
 }
 
 export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
@@ -78,7 +86,7 @@ export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
       ? (compare.passed ? 'both_passed' : 'regressed')
       : (compare.passed ? 'improved' : 'both_failed');
     tasks.push({
-      taskId: task.taskId, title: task.title, outcome, firstDivergence: firstDivergence(task.turns, compare.turns),
+      taskId: task.taskId, title: task.title, outcome, ...compareTurns(task.turns, compare.turns),
       delta: { tokens: compare.tokens - task.tokens, cost: compare.cost - task.cost,
         latencyMs: compare.latencyMs - task.latencyMs, turns: compare.turns.length - task.turns.length },
     });
