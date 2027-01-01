@@ -46,6 +46,28 @@ test('workspace tools retrieve precise context, reject invalid edits, and diagno
   }
 });
 
+test('noisy test runs use the complete TAP summary while capping trace output', async () => {
+  const noisy = "import test from 'node:test';\nconsole.log('x'.repeat(100_000));\n";
+  for (const [name, source, expected] of [
+    ['passing', "test('passes', () => {});", 'passed'],
+    ['failing', "test('fails', () => { throw new Error('fixture failure'); });", 'failed'],
+    ['none executed', "test.skip('skipped', () => {});", 'failed'],
+  ]) {
+    const workspace = await Workspace.create({
+      ...suite[0], files: { ...suite[0].files, 'main.test.mjs': noisy + source },
+    });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.match(result.output, /\[output truncated\]$/, name);
+      assert.doesNotMatch(result.output, /# tests \d/, name);
+      assert.equal(result.testStatus, expected, name);
+      assert.equal(result.exitCode === 0, expected === 'passed', name);
+    } finally {
+      await workspace.close();
+    }
+  }
+});
+
 test('recorded trajectories exercise all tools and produce 5/8 vs. 7/8 plus real divergence and regression', async () => {
   const [a, b] = await Promise.all([runEval('baseline-grep-v1'), runEval('ast-lsp-v2')]);
   assert.equal(a.tasks.filter(task => task.passed).length, 5);

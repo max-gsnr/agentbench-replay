@@ -14,7 +14,26 @@ const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ?
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
 
-function node(args: string[], cwd: string): Promise<Result> {
+function tapSummary() {
+  const maxLine = 64;
+  let line = '';
+  const counts = { tests: 0, pass: 0, fail: -1 };
+  return {
+    collect(chunk: string) {
+      const lines = chunk.split('\n');
+      for (let index = 0; index < lines.length; index++) {
+        if (line.length <= maxLine) line += lines[index].slice(0, maxLine + 1 - line.length);
+        if (index === lines.length - 1) break;
+        const match = /^# (tests|pass|fail) (\d+)\r?$/.exec(line);
+        if (match) counts[match[1] as keyof typeof counts] = Number(match[2]);
+        line = '';
+      }
+    },
+    passed: () => counts.tests > 0 && counts.pass === counts.tests && counts.fail === 0,
+  };
+}
+
+function node(args: string[], cwd: string, onStdout?: (text: string) => void): Promise<Result> {
   return new Promise(resolve => {
     const child = spawn(process.execPath, args, {
       cwd,
@@ -25,13 +44,15 @@ function node(args: string[], cwd: string): Promise<Result> {
     let truncated = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
-    const collect = (chunk: Buffer) => {
-      const text = chunk.toString();
+    const collect = (text: string) => {
       truncated ||= output.length + text.length > outputLimit;
       if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
     };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
+    child.stdout.setEncoding('utf8').on('data', (text: string) => {
+      onStdout?.(text);
+      collect(text);
+    });
+    child.stderr.setEncoding('utf8').on('data', collect);
     child.on('error', error => { clearTimeout(timer); resolve({ output: error.message, exitCode: 1 }); });
     child.on('close', code => {
       clearTimeout(timer);
@@ -126,13 +147,13 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
+          const summary = tapSummary();
           const result = await node([
             '--disable-warning=ExperimentalWarning', permissionFlag,
             '--allow-fs-read=' + this.cwd, '--allow-fs-read=' + typescriptRoot,
             '--test', '--experimental-test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
-          ], this.cwd);
-          const reportedPassingSuite = /# pass [1-9]\d*\s*$/m.test(result.output) && /# fail 0\s*$/m.test(result.output);
-          const passed = result.exitCode === 0 && reportedPassingSuite;
+          ], this.cwd, summary.collect);
+          const passed = result.exitCode === 0 && summary.passed();
           return { ...result, exitCode: passed ? 0 : result.exitCode || 1, testStatus: passed ? 'passed' : 'failed' };
         }
       }
