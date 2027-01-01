@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 4 for the latest measurements and Rounds 1–3 for historical audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 5 for the latest measurements and Rounds 1–4 for historical audit results.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -324,7 +324,7 @@ The 25-round local rotation below substituted the Round 3 implementation for cap
 
 The controlled suite comparison favors Round 3, but the standalone medians are above the separately run Round 2 final medians and the earlier pre-PR #9 sequential median. The microbenchmarks do not establish universal no-regression either. The reviewer independently reproduced the original baseline recipe at **1599.604641 ms (1523.925121–1682.908545)**, not the historical point estimate used by the benchmark's speedup calculation. The separate local standalone samples (original in Round 2, current above) give about **9.10×**, not a paired speedup. Direct harness timings do not include CLI startup, saving, HTTP, the browser, or live providers and do not prove global optimality.
 
-## Independent audit — Round 4
+## Independent audit — Round 4 (historical)
 
 Audited revision: `f6634c0`. Local host: Ubuntu **22.04.5 LTS**, Linux **6.8.0-1060-aws**, Intel Xeon under KVM, **4** available CPUs, **16,367,788 KiB** RAM, Node **24.24.0**, npm **11.21.3**. The reviewer ran on eight CPUs; its timings are not part of the local samples. For the reviewer's scripts, **1** means the recorded test turn differs and **null** means it does not.
 
@@ -377,6 +377,59 @@ Round 4 was faster than audited main in **12/25** sequential and **17/25** concu
 | HTTP empty favicon round trip | 0.172060 (0.113003–0.281470) |
 
 The final standalone medians are below the separate local Round 3 suite medians, but the runs were not paired and do not establish universal no-regression. The benchmark uses historical denominators for printed speedups. Direct harness timings exclude CLI startup, saving, HTTP, UI and live providers; no finite benchmark proves global optimality.
+
+## Independent audit — Round 5
+
+Audited revision: `1c0db0a`. Local host: Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, Intel Xeon under KVM, four available CPUs, 16,367,788 KiB RAM, Node 24.24.0, npm 11.21.3. The independent reviewer used eight CPUs. Divergence **1** means the single test turn changed; **null** means equal.
+
+| Finding | Reproduction and decision |
+| --- | --- |
+| Frozen nested assertion aborts reporting | `projection.mts` reproduced exit **7**, `Cannot redefine property: message`, no following record or summary. PR #11 and unfrozen/frozen-scalar controls returned **1** with both records. Round 5 also returns **1** with both records. The reporter projects data into owned records instead of reconstructing input objects, and catches description failures per event, after emitting the test status. |
+| Tagged plain cause leaks nested Error stacks | `projection.mts` tagged case **1 → null** for source/workspace drift, with meaningful changes still **1**; the untagged control stayed **null** for drift. Classification does not trust display tags, and runtime stacks are omitted only from native Errors, not ordinary objects. |
+| Lone surrogates were lost on the reporter pipe | `projection.mts` names and diagnostics **null → 1**. The extended `edges.mts` matrix also distinguished fail names and literal U+FFFD. Escaping runs before UTF-8 encoding, while valid pairs remain intact. This does not change the bytes Node emits for user-written stdout/stderr. |
+| Error descriptions projected away hidden properties and repeated references | `edges.mts` reported **null → 1** for hidden value changes and shared-versus-distinct Error instances. Throwing getters produce an unreadable marker, distinct from a successful undefined return; changes to the thrown exception itself still compare equal. This is diagnostic projection, not lossless equality. |
+| Slight suite regression reported on eight CPUs | Reviewer measured PR #11 **81.723805 / 50.364153 ms** vs PR #12 **85.725666 / 52.420381 ms** (serial / pair). The local scratch control reproduced the direction by ratio of medians, but the concurrent paired ratio differed. The lazy-decoder prototype remained unshipped: paired ratios vs PR #12 **1.0255× / 0.9892×**, faster **13/25 / 11/25** locally. These measurements overlapped other checks and are not a precise phase attribution. |
+
+Regression tests synthesize native and direct VM cases across frozen, sealed and non-extensible errors, ordinary and revoked proxies, throwing accessors, tagged objects, null prototypes and cycles. They assert every numbered result and the summary are preserved and the two reports match. Existing bundled parity, worker containment, cache and provider-routing probes still hold. This tests inputs delivered to the reporter; it is not a guarantee that Node itself can wrap every possible top-level thrown object or that user callbacks or getters terminate. Proxies are not inspected, graph traversal is bounded, and unsupported or unreadable data are not compared losslessly. Errors whose assertion messages embed regenerated values use the projected actual/expected fields rather than the runtime-dependent message body. Separate stream chronology remains outside the capture contract.
+
+**Local revision rotation.** The reviewer's script ran one warmup and 25 measured rounds, substituting Round 5 for the lazy variant. The script asserts task outcomes and tool effects across versions and full live trace parity for the audited-main serial/pair and Round 5 paths, excluding elapsed time.
+
+| Revision | Sequential median (min–max), ms | Concurrent median (min–max), ms |
+| --- | ---: | ---: |
+| PR #11 `f6634c0` | 123.385304 (95.748291–262.522505) | 102.973356 (82.814227–168.550730) |
+| PR #12 `1c0db0a` | 113.882671 (103.477678–218.912506) | 100.663283 (80.740667–144.393560) |
+| Round 5 | 115.770192 (94.021927–213.526618) | 101.508164 (89.438744–176.813795) |
+
+Round 5 was faster than PR #12 in **13/25** sequential and **8/25** concurrent rounds. Median paired speed ratios were **1.0053× / 0.9589×**, so the paired concurrent result favors PR #12. Round 5 median timings were still below PR #11 on both schedules. These results do not establish no-regression against PR #12.
+
+**One final standalone `npm run bench`** (median and observed min–max, ms). Both suites retained **5/8** and **7/8**. Summed test turns were **500 ms**; these overlap and are not suite wall time.
+
+| Operation | Final standalone run |
+| --- | ---: |
+| eval both suites | 214.963046 (206.266316–285.971484) |
+| eval concurrent scripted pair | 154.101602 (153.085111–167.200308) |
+| diffRuns | 0.003019 (0.001608–0.014189) |
+| store list | 0.155576 (0.085019–0.290460) |
+| store get | 0.038973 (0.030394–0.176021) |
+| HTTP runs | 1.017650 (0.839496–1.698076) |
+| HTTP diff | 0.672352 (0.550926–0.788796) |
+| HTTP run | 0.766045 (0.669047–1.513602) |
+| HTTP static | 0.626238 (0.442439–0.923692) |
+| isolated AST lookup | 0.255753 (0.235330–0.571721) |
+| scripted starter syntax check | 0.104881 (0.094293–0.188239) |
+| scripted starter fixture test | 2.160906 (1.908178–3.242244) |
+| scripted syntax check | 0.093050 (0.081313–0.161679) |
+| scripted fixture test | 2.632994 (1.909385–4.491508) |
+| scripted syntax check (native reference) | 34.429585 (27.623093–42.804839) |
+| scripted fixture test (native reference) | 87.086381 (79.558935–95.343592) |
+| workspace create + close | 0.847081 (0.799434–1.395525) |
+| host-realm fixture test | 59.977889 (45.676596–66.676510) |
+| host-realm fixture test (native reference) | 340.899663 (288.341267–454.993063) |
+| fixture translation + V8 compilation | 0.005635 (0.003583–0.006656) |
+| patch generation | 0.024920 (0.023230–0.129695) |
+| HTTP empty favicon round trip | 0.230132 (0.148969–0.439281) |
+
+The standalone suite medians were higher than the separate Round 4 run. The standalone runs were not paired, so the difference cannot be attributed to the reporter. These tests do not include CLI startup, recording saves, HTTP, UI, or live providers, and do not prove global optimality.
 
 ## Per-hot-spot closure (historical Iteration 4)
 
