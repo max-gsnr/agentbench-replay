@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See the Round 2 section for the latest measurements and the Round 1 section for historical audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 3 for the latest measurements and Rounds 1–2 for historical audit results.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -216,7 +216,7 @@ The cold control overlapped the fastest default run and does not establish that 
 
 Current default median summed test turns across the three runs were **311 / 544 / 437 ms**, overlapping in parallel; they do not sum to suite wall. The original-worker, warm-cache and precomputed-input **profile wall medians** ranged **244.743730–305.425606**, **147.914411–167.295499**, and **42.707384–47.902300 ms**, respectively. This replicates the relative ordering, not exact historical phase costs. Transport is outside direct suite execution; the workspace and lookup measurements are not critical-path shares. See `npm run bench` for per-phase samples and the configured batch sizes.
 
-## Independent audit — Round 2
+## Independent audit — Round 2 (historical)
 
 Audited main: `3c650db`. Local controls and final run: Ubuntu **22.04.5 LTS**, kernel **6.8.0-1060-aws**, Intel Xeon under KVM, **4** available CPUs, **16,367,788 KiB** RAM, Node **24.24.0**, npm **11.21.3**. The reviewer measured on an eight-CPU host.
 
@@ -269,6 +269,60 @@ Current values below come from **one** final `npm run bench`, including its warm
 The final sequential median is **12.49×** faster than the locally rerun original, but **1.11× slower** than the separately run pre-PR #9 benchmark. The controlled rotation above favored the VM fix; the final standalone run did not beat the historical control. The failed cache starter (**1.744168** vs **1.668104 ms**) is near its pre-PR #9 range while retaining assertion details. Final summed test-turn median: **243 ms** (before PR #9 **191 ms**), not critical-path time. The direct suite retains **5/8** and **7/8** and does not include HTTP, saving, browser work or a live provider.
 
 **The universal no-slower requirement is unmet in the final run.** The comparison optimization compares turn properties directly and memoizes normalized output only for frozen turn objects, avoiding JSON serialization and leaving editable recordings uncached. Warm comparisons improved from **0.004398** to **0.001722 ms**. Several other medians are higher than before PR #9; the table reports those results rather than dismissing them as noise. The passing VM path also does additional work through Node’s reporter; ranges for that probe overlap, but overlap does not establish equality. No paired microbenchmark apportions the remaining differences.
+
+## Independent audit — Round 3
+
+Audited revision: `e8796e9`. Local measurements: Ubuntu **22.04.5 LTS**, Linux **6.8.0-1060-aws**, Intel Xeon under KVM, **4** available CPUs, **16,367,788 KiB** RAM, Node **24.24.0**, npm **11.21.3**. The reviewer used eight CPUs; its results are independent evidence, not local samples.
+
+| Finding | Reproduction and outcome |
+| --- | --- |
+| Literal TAP header and YAML in stdout hid a change | Original `tap-audit.mts`: divergence **1** without the header and **null** with it at indents 0 and 4. New test turns store separate report, stdout and stderr fields. The native reporter uses a dedicated descriptor, the worker forwards report records via messages, and the audited VM constructs reporter events. Replay compares the fields directly. A seeded regression generates reporter-like output, separately changes each stream, and specifically mutates the printed YAML payload and text beyond the display cap. |
+| Exit-hook stderr caused timing-only divergence | Original repro observed stderr after the timing footer and divergence **1** for a timing-only change. The new regression captures actual exit-hook stderr and reruns the assertion with extra delay, shifted source lines and another workspace: no divergence; changing stderr diverges. Runtime fields are excluded from failure events before formatting; Node's unlocated aggregate diagnostics are correlated with its typed summary. Repeat the parity checks on Node upgrades. |
+| Frozen output accessor left stale normalized text | Original in-process repro: **cached null, detached 1** after changing an assertion value. The legacy memo now checks the current raw string, and a regression warms it before changing a frozen getter. No CLI or HTTP JSON path was demonstrated. |
+
+Structured comparisons preserve separate stream prefixes and a digest for overflow beyond the 48,000-character cap, not stdout/stderr interleaving. The recursive bundled DAG starter remains native, with canonical workspace paths in its V8 diagnostic. `AGENTBENCH_SUBPROCESS_TESTS=1` selects subprocess execution, not raw Node reporter output; the VM is not a general Node adapter. Historical recordings lack provenance and retain best-effort TAP comparison; original bytes and channels cannot be reconstructed.
+
+**Retests and decision notes.** Bundled sequential, concurrent and forced-native traces matched apart from elapsed time. The adapted reviewer probe explicitly used unstructured turns where it rewrites historical display text, rather than leaving a stale structured field attached. It reported native assertion divergence **1**, runtime-only **null**, changed expected/error **1/1**, console prefixes **1/1/1**, HTTP overwrite **1 → null**, and removal **[200, 404, 404, 404]**. Generic `FileCache` still returns the shared value by design (the probe reads **3** after mutation); RunStore freezes nested JSON data. Round 1's ordinary VM failure fallback is historical: the current adapter retains assertion details directly (**616 characters** for the failed cache starter on both paths); setup failures still fall back. Consumers can distinguish missing from undefined diagnostic keys; direct tool parity guards the result shape. Worker-first dispatch can delay other tasks under contention; it remains bounded, preserves output order, and sequential scheduling is the comparison control.
+
+**Control measurements.** The reviewer's eight-CPU rotation measured **84.883327/51.440884 ms** on Round 2 main versus **98.851121/66.113474 ms** pre-PR #9 (serial/pair); cap eight won **12/25** on each schedule. Our local run of the same control did not establish a reliable cap-eight win (**16/25** serial and **13/25** pair, median paired **1.039×/1.010×**). It is not shipped. The reviewer's passing-cache overhead also appeared in the local control probe: **1.156943 → 1.245876 ms** from pre-#9 to Round 2 main; failed cache **2.033492 → 2.206158 ms**, versus **78.198470 ms** on PR #9. These are isolated probes, not a suite attribution.
+
+The 25-round local rotation below substituted the Round 3 implementation for cap eight, used one warmup and rotating order, and asserted task order, tool calls/args, outcomes, exit/status and patches across revisions. The pre-#9 pair uses two independent concurrent harness calls.
+
+| Revision | Sequential median (min–max), ms | Concurrent median (min–max), ms | Round 3 faster out of 25, serial / pair |
+| --- | ---: | ---: | ---: |
+| Pre-PR #9 `668db03` | 150.357470 (112.680553–393.154633) | 125.047881 (95.271547–251.532395) | 22 / 22 |
+| PR #9 `3c650db` | 178.984579 (155.410513–571.717540) | 166.498652 (143.578940–409.040276) | 25 / 25 |
+| Round 2 main `e8796e9` | 125.879976 (94.446869–330.475150) | 103.475827 (76.754208–315.846290) | 19 / 14 |
+| Round 3 | **112.831510 (81.657178–243.759353)** | **95.931064 (75.080515–244.331161)** | — |
+
+**One final standalone `npm run bench`** (median and observed min–max, ms). Suites retained **5/8** and **7/8**. Summed test turns were **296 ms**, not critical-path time.
+
+| Operation | Final standalone run |
+| --- | ---: |
+| eval both suites | 170.609825 (151.170427–219.705565) |
+| eval concurrent scripted pair | 165.552324 (129.017231–206.286623) |
+| diffRuns | 0.003368 (0.002342–0.015306) |
+| store list | 0.096772 (0.078905–0.329802) |
+| store get | 0.037966 (0.027468–0.174529) |
+| HTTP runs | 1.502074 (1.172976–2.409057) |
+| HTTP diff | 1.181311 (0.648311–2.231341) |
+| HTTP run | 1.508929 (1.120199–2.549635) |
+| HTTP static | 0.898363 (0.448391–2.463266) |
+| isolated AST lookup | 0.400101 (0.214991–1.716053) |
+| scripted starter syntax check | 0.224847 (0.112471–0.928254) |
+| scripted starter fixture test | 2.299989 (2.067209–8.491076) |
+| scripted syntax check | 0.097888 (0.093637–1.106834) |
+| scripted fixture test | 3.160002 (2.128790–5.188051) |
+| scripted syntax check (native reference) | 56.328515 (44.300336–118.107174) |
+| scripted fixture test (native reference) | 117.664146 (92.852041–165.220358) |
+| workspace create + close | 0.895294 (0.702966–1.958594) |
+| host-realm fixture test | 96.237704 (86.363674–152.011355) |
+| host-realm fixture test (native reference) | 387.674272 (289.311544–774.017950) |
+| fixture translation + V8 compilation | 0.004008 (0.003640–0.005650) |
+| patch generation | 0.028869 (0.017782–0.112240) |
+| HTTP empty favicon round trip | 0.171939 (0.122860–0.248227) |
+
+The controlled suite comparison favors Round 3, but the standalone medians are above the separately run Round 2 final medians and the earlier pre-PR #9 sequential median. The microbenchmarks do not establish universal no-regression either. The reviewer independently reproduced the original baseline recipe at **1599.604641 ms (1523.925121–1682.908545)**, not the historical point estimate used by the benchmark's speedup calculation. The separate local standalone samples (original in Round 2, current above) give about **9.10×**, not a paired speedup. Direct harness timings do not include CLI startup, saving, HTTP, the browser, or live providers and do not prove global optimality.
 
 ## Per-hot-spot closure (historical Iteration 4)
 

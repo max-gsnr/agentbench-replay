@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -9,7 +10,7 @@ import type { EvalTask, ToolName, TraceTurn } from '../types.js';
 import { compileFixture, runFixture } from './fixture-vm.js';
 import { scriptedEdit, suite } from '../tasks/suite.js';
 import { TestWorker } from './test-worker.js';
-import { stableTap } from './tap.js';
+import { childReporter } from './test-reporter.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
@@ -49,28 +50,62 @@ function searchTree(file: string, source: string, task?: EvalTask) {
   return tree;
 }
 
-type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
+type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus' | 'testOutput'> & { context?: TraceTurn['context'] };
 
-function tapSummary() {
-  const maxLine = 64;
-  let line = '';
-  const counts = { tests: 0, pass: 0, fail: -1 };
+function capture() {
+  let prefix = '';
+  let overflow: ReturnType<typeof createHash> | undefined;
   return {
-    collect(chunk: string) {
-      const lines = chunk.split('\n');
-      for (let index = 0; index < lines.length; index++) {
-        if (line.length <= maxLine) line += lines[index].slice(0, maxLine + 1 - line.length);
-        if (index === lines.length - 1) break;
-        const match = /^# (tests|pass|fail) (\d+)\r?$/.exec(line);
-        if (match) counts[match[1] as keyof typeof counts] = Number(match[2]);
-        line = '';
+    write(text: string) {
+      if (!overflow && prefix.length + text.length > outputLimit) {
+        overflow = createHash('sha256').update(prefix, 'utf16le');
       }
+      overflow?.update(text, 'utf16le');
+      prefix += text.slice(0, Math.max(0, outputLimit - prefix.length));
     },
-    passed: () => counts.tests > 0 && counts.pass === counts.tests && counts.fail === 0,
+    close: () => ({ prefix, digest: overflow?.digest('hex') ?? '' }),
   };
 }
 
-function node(args: string[], cwd: string, onStdout?: (text: string) => void): Promise<Result> {
+function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = ''): Result {
+  const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
+  const output = [stdout, stderr, report].join('').slice(0, outputLimit) +
+    ((digest || stdout.length + stderr.length + report.length > outputLimit) ? '\n[output truncated]' : '') +
+    (code === 124 ? '\n[command timed out]' : '');
+  return { output, testOutput: { report, stdout, stderr, incomplete: incomplete + digest },
+    exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
+}
+
+function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [
+      '--disable-warning=ExperimentalWarning', permissionFlag,
+      '--allow-fs-read=' + cwd, '--allow-fs-read=' + typescriptRoot,
+      '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
+    ], {
+      cwd, env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+    });
+    const stdout = capture(), stderr = capture(), report = capture();
+    const writers = [stdout.write, stderr.write, report.write, () => { passed = true; }];
+    let passed = false;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
+    for (const [i, write] of writers.entries()) {
+      (child.stdio[i + 1] as NodeJS.ReadableStream).setEncoding('utf8').on('data', write);
+    }
+    child.on('error', error => { clearTimeout(timer); resolve(testResult(1, false, '', '', error.message)); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      const a = stdout.close(), b = stderr.close(), c = report.close();
+      resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
+        c.prefix.trimEnd(), a.prefix, normalizeDagStderr ? b.prefix.replaceAll(cwd, '<workspace>') : b.prefix,
+        [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : ''));
+    });
+  });
+}
+
+function node(args: string[], cwd: string): Promise<Result> {
   return new Promise(resolve => {
     const child = spawn(process.execPath, args, {
       cwd,
@@ -85,10 +120,7 @@ function node(args: string[], cwd: string, onStdout?: (text: string) => void): P
       truncated ||= output.length + text.length > outputLimit;
       if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
     };
-    child.stdout.setEncoding('utf8').on('data', (text: string) => {
-      onStdout?.(text);
-      collect(text);
-    });
+    child.stdout.setEncoding('utf8').on('data', collect);
     child.stderr.setEncoding('utf8').on('data', collect);
     child.on('error', error => { clearTimeout(timer); resolve({ output: error.message, exitCode: 1 }); });
     child.on('close', code => {
@@ -219,16 +251,16 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
-          let audited = false;
+          let starterDag = false;
           if (this.scripted) {
             const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
-            audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
+            const audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
+            starterDag = audited && this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
             if (audited && this.useFastTests()) {
-              const starterDag = this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
               if (vmFixtures.has(this.scripted.id) && !starterDag) {
                 try {
                   const result = await runFixture(source, tests);
-                  return { ...result, output: stableTap(result.output) };
+                  return testResult(result.exitCode, result.exitCode === 0, result.output);
                 }
                 catch { /* Unsupported fixture: use the native test runner. */ }
               } else if (!starterDag) {
@@ -246,38 +278,22 @@ export class Workspace {
                 }
                 const worker = this.worker ?? new TestWorker();
                 this.worker = undefined;
-                const summary = tapSummary();
-                let output = '';
-                let truncated = false;
-                const collect = (text: string) => {
-                  truncated ||= output.length + text.length > outputLimit;
-                  output += text.slice(0, Math.max(0, outputLimit - output.length));
-                };
+                const stdout = capture(), stderr = capture(), report = capture();
+                let passed = false;
                 let code: number;
                 try {
-                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, text => {
-                    summary.collect(text);
-                    collect(text);
-                  }, collect, parser);
+                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write, stderr.write,
+                    parser, value => { passed = value; }, stdout.write);
                 } finally {
                   if (parser) await rm(testDir, { recursive: true, force: true });
                 }
-                const passed = code === 0 && summary.passed();
-                return { exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed',
-                  output: stableTap(output.replaceAll(testDir, '<workspace>').replaceAll(this.cwd, '<workspace>')) +
-                    (truncated ? '\n[output truncated]' : '') + (code === 124 ? '\n[command timed out]' : '') };
+                const a = stdout.close(), b = stderr.close(), c = report.close();
+                return testResult(code, code === 0 && passed, c.prefix.trimEnd(), a.prefix, b.prefix,
+                  [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '');
               }
             }
           }
-          const summary = tapSummary();
-          const result = await node([
-            '--disable-warning=ExperimentalWarning', permissionFlag,
-            '--allow-fs-read=' + this.cwd, '--allow-fs-read=' + typescriptRoot,
-            '--test', '--experimental-test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
-          ], this.cwd, summary.collect);
-          const passed = result.exitCode === 0 && summary.passed();
-          return { ...result, output: audited ? stableTap(result.output) : result.output,
-            exitCode: passed ? 0 : result.exitCode || 1, testStatus: passed ? 'passed' : 'failed' };
+          return await nativeTests(this.cwd, starterDag);
         }
       }
     } catch (error) {

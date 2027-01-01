@@ -20,14 +20,28 @@ function average(total: Metrics, size: number) {
   total.avgTurns /= size;
 }
 
-const testOutput = new WeakMap<TraceTurn, string>();
+const legacyTestOutput = new WeakMap<TraceTurn, { raw: string; normalized: string }>();
 
-function normalizedTestOutput(turn: TraceTurn) {
-  const cached = testOutput.get(turn);
-  if (cached !== undefined) return cached;
-  const output = stableTap(turn.output);
-  if (Object.isFrozen(turn)) testOutput.set(turn, output);
-  return output;
+function normalizedTestOutput(turn: TraceTurn, raw: string) {
+  const cached = legacyTestOutput.get(turn);
+  if (cached?.raw === raw) return cached.normalized;
+  const normalized = stableTap(raw);
+  if (Object.isFrozen(turn)) legacyTestOutput.set(turn, { raw, normalized });
+  return normalized;
+}
+
+function sameTestOutput(left: TraceTurn, right: TraceTurn) {
+  const a = left.testOutput;
+  const b = right.testOutput;
+  if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete;
+  if (a || b) {
+    const structured = (a ?? b)!;
+    const legacy = a ? right : left;
+    return !structured.stdout && !structured.stderr && !structured.incomplete &&
+      structured.report === normalizedTestOutput(legacy, legacy.output);
+  }
+  const leftRaw = left.output, rightRaw = right.output;
+  return leftRaw === rightRaw || normalizedTestOutput(left, leftRaw) === normalizedTestOutput(right, rightRaw);
 }
 
 function sameTurn(left: TraceTurn, right: TraceTurn) {
@@ -36,8 +50,7 @@ function sameTurn(left: TraceTurn, right: TraceTurn) {
   const args = Object.keys(left.tool.args);
   if (args.length !== Object.keys(right.tool.args).length ||
       args.some(key => !Object.hasOwn(right.tool.args, key) || left.tool.args[key] !== right.tool.args[key])) return false;
-  return left.output === right.output ||
-    (left.tool.name === 'run_tests' && normalizedTestOutput(left) === normalizedTestOutput(right));
+  return left.tool.name === 'run_tests' ? sameTestOutput(left, right) : left.output === right.output;
 }
 
 function firstDivergence(a: TraceTurn[], b: TraceTurn[]) {

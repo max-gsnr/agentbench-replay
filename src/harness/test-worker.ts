@@ -1,10 +1,11 @@
 import { dirname } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
+import { reporterSource } from './test-reporter.js';
 
-const entry = new URL('data:text/javascript,' + encodeURIComponent(`
+const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSource + `
   import { once } from 'node:events';
+  import { dirname } from 'node:path';
   import { run } from 'node:test';
-  import { tap } from 'node:test/reporters';
   import { parentPort, receiveMessageOnPort } from 'node:worker_threads';
   const [{ file, parser }] = await once(parentPort, 'message');
   if (parser) {
@@ -19,7 +20,10 @@ const entry = new URL('data:text/javascript,' + encodeURIComponent(`
     };
     port.unref();
   }
-  for await (const chunk of run({ files: [file], isolation: 'none' }).compose(tap)) {
+  const source = run({ files: [file], isolation: 'none' });
+  const summary = ({counts}) => parentPort.postMessage(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0);
+  const log = (channel, message) => (channel === 'stdout' ? process.stdout : process.stderr).write(message);
+  for await (const chunk of renderTests(source, summary, log, dirname(file))) {
     parentPort.postMessage(String(chunk));
   }
 `));
@@ -46,9 +50,14 @@ export class TestWorker {
   }
 
   async run(file: string, timeout: number, stdout: (text: string) => void, stderr: (text: string) => void,
-    parseImports?: (file: string, source: string) => string[]) {
-    this.worker.on('message', stdout);
-    for (const stream of [this.worker.stdout, this.worker.stderr]) stream.setEncoding('utf8').on('data', stderr);
+    parseImports?: (file: string, source: string) => string[], summary?: (passed: boolean) => void,
+    logStdout = stderr) {
+    this.worker.on('message', (message: string | boolean) => {
+      if (typeof message === 'string') stdout(message);
+      else summary?.(message);
+    });
+    this.worker.stdout.setEncoding('utf8').on('data', logStdout);
+    this.worker.stderr.setEncoding('utf8').on('data', stderr);
     const channel = parseImports && new MessageChannel();
     const signal = channel && new Int32Array(new SharedArrayBuffer(4));
     const notify = (result: { imports: string[] } | { error: string }) => {
