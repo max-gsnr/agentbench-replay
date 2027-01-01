@@ -30,12 +30,29 @@ function normalizedTestOutput(turn: TraceTurn, raw: string) {
   return normalized;
 }
 
+function sameStrings(a: unknown, b: unknown) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (typeof a[i] !== 'string' || a[i] !== b[i]) return false;
+  return true;
+}
+
+function validStrings(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) if (typeof value[i] !== 'string') return false;
+  return true;
+}
+
+function sameOptionalStrings(a: string[] | undefined, b: string[] | undefined) {
+  return a === undefined && b === undefined || sameStrings(a, b);
+}
+
 function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   const a = left.testOutput;
   const b = right.testOutput;
   if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete &&
     a.stdoutBytes === b.stdoutBytes && a.stderrBytes === b.stderrBytes &&
-    (!a.canonical || !b.canonical || JSON.stringify(a.canonical) === JSON.stringify(b.canonical)) &&
+    (a.canonical === undefined || b.canonical === undefined || sameStrings(a.canonical, b.canonical)) &&
+    sameOptionalStrings(a.stderrSegments, b.stderrSegments) &&
     (!a.results || !b.results || a.results === b.results);
   if (a || b) {
     const structured = (a ?? b)!;
@@ -53,7 +70,29 @@ function sameTurn(left: TraceTurn, right: TraceTurn) {
   const args = Object.keys(left.tool.args);
   if (args.length !== Object.keys(right.tool.args).length ||
       args.some(key => !Object.hasOwn(right.tool.args, key) || left.tool.args[key] !== right.tool.args[key])) return false;
-  return left.tool.name === 'run_tests' ? sameTestOutput(left, right) : left.output === right.output;
+  const a = left.context ?? [], b = right.context ?? [];
+  if (a.length !== b.length || a.some(({ file, label, content }, i) =>
+    file !== b[i].file || label !== b[i].label || content !== b[i].content)) return false;
+  return left.tool.name === 'run_tests' ? sameTestOutput(left, right) :
+    left.output === right.output && sameOptionalStrings(left.outputSegments, right.outputSegments);
+}
+
+export function turnUnverifiedReasons(turn: TraceTurn): string[] {
+  const result = validStrings(turn.unverifiedReasons) ? [...turn.unverifiedReasons] :
+    turn.unverifiedReasons === undefined ? [] : ['invalid tool completeness metadata'];
+  if (turn.tool.name === 'lsp_diagnostics' && !result.length && turn.exitCode !== 0 && !turn.outputSegments) {
+    result.push('syntax diagnostic lacks complete capture metadata');
+  }
+  if (turn.tool.name === 'run_tests') {
+    const output = turn.testOutput;
+    if (!validStrings(output?.canonical)) result.push('missing or invalid canonical test records');
+    if (validStrings(output?.unverified)) result.push(...output.unverified);
+    else if (output?.unverified !== undefined) result.push('invalid test completeness metadata');
+    if (output?.incomplete && !result.length) result.push('test capture incomplete');
+    if (output?.stderrSegments !== undefined && !validStrings(output.stderrSegments)) result.push('invalid stderr segments');
+  }
+  if (turn.outputSegments !== undefined && !validStrings(turn.outputSegments)) result.push('invalid output segments');
+  return result;
 }
 
 function compareTurns(a: TraceTurn[], b: TraceTurn[]) {
@@ -63,8 +102,7 @@ function compareTurns(a: TraceTurn[], b: TraceTurn[]) {
     const left = a[index];
     const right = b[index];
     if (!left || !right || !sameTurn(left, right)) firstDivergence ??= index + 1;
-    if ([left, right].some(turn => turn?.tool.name === 'run_tests' &&
-      (!turn.testOutput?.canonical || turn.testOutput.unverified?.length || turn.testOutput.incomplete))) {
+    if (firstUnverified === null && (left && turnUnverifiedReasons(left).length || right && turnUnverifiedReasons(right).length)) {
       firstUnverified ??= index + 1;
     }
   }

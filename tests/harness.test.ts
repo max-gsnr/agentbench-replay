@@ -759,6 +759,82 @@ test('built-in Error types remain different when their names and messages match'
   assert.equal(comparison.comparison, 'different');
 });
 
+test('replay compares full retrieved context and refuses incomplete native syntax checks', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  const record = async (source: string, name: 'grep_search' | 'lsp_diagnostics', args: Record<string, string>) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.mjs': source } });
+    try {
+      const result = await workspace.run(name, args);
+      return { ...run, tasks: [{ ...task, turns: [{ ...task.turns[0], ...result, tool: { name, args } }] }] };
+    } finally { await workspace.close(); }
+  };
+  for (const width of [1, 8, 31]) {
+    const needle = (extra: number) => ' '.repeat(width + extra) + 'needle\n';
+    const [left, right, empty] = await Promise.all([
+      record(needle(0), 'grep_search', { query: 'needle' }), record(needle(1), 'grep_search', { query: 'needle' }),
+      record('', 'grep_search', { query: 'needle' }),
+    ]);
+    assert.equal(diffRuns(left, right).tasks[0].comparison, 'different');
+    assert.equal(diffRuns(empty, empty).tasks[0].comparison, 'equal');
+  }
+  for (const width of [60_000, 71_000]) {
+    const [left, right] = await Promise.all(['old', 'new'].map(tail =>
+      record('let = ' + 'a'.repeat(width) + ' # ' + tail, 'lsp_diagnostics', {})));
+    assert.match(left.tasks[0].turns[0].output, /\[output truncated\]/);
+    assert.deepEqual(left.tasks[0].turns[0].unverifiedReasons, ['syntax-check output truncated']);
+    assert.equal(diffRuns(left, right).tasks[0].comparison, 'unverified');
+  }
+});
+
+test('failure replay does not assume that a familiar prototype implies a supported brand', async () => {
+  const cause = (expr: string) => 'throw new Error("outer", { cause: ' + expr + ' });';
+  for (const template of [
+    'Object.create(Object.assign(Object.create(null), { inherited: $ }))',
+    ...['Object.prototype', 'null'].flatMap(proto => ['Number', 'String', 'Boolean'].map(ctor =>
+      'Object.setPrototypeOf(new ' + ctor + '($), ' + proto + ')')),
+  ]) {
+    const { comparison } = await compareNativeFailures(cause(template.replace('$', '0')), cause(template.replace('$', '1')));
+    assert.equal(comparison.comparison, 'unverified', template);
+  }
+  for (const value of ['[1]', 'new Map([[1, 2]])', 'new Set([1])', 'new Date(0)', '/x/u']) {
+    const { comparison } = await compareNativeFailures(cause(value), cause('Object.setPrototypeOf(' + value + ', null)'));
+    assert.equal(comparison.comparison, 'unverified', value);
+  }
+});
+
+test('workspace path segments cannot collide with authored placeholder text', async () => {
+  for (const suffix of ['', 'item', 'a/<workspace>/b']) {
+    const body = (prefix: string) => 'throw Object.assign(new Error(' + prefix + ' + ' +
+      JSON.stringify('/' + suffix) + '), { code: "ERR_MODULE_NOT_FOUND" });';
+    const literal = body('"<workspace>"'), path = body('process.cwd()');
+    assert.equal((await compareNativeFailures(literal, path)).comparison.comparison, 'different');
+    assert.equal((await compareNativeFailures(path, path)).comparison.comparison, 'equal');
+  }
+});
+
+test('malformed canonical arrays are not eligible for verified replay equality', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  for (const canonical of [{}, 'report', null, [null], [7], new Array(1)]) {
+    const recorded = { ...run, tasks: [{ ...task, turns: [{ ...task.turns.at(-1)!,
+      testOutput: { report: '', stdout: '', stderr: '', incomplete: '', canonical: canonical as string[] },
+    }] }] };
+    assert.equal(diffRuns(recorded, recorded).tasks[0].comparison, 'unverified');
+  }
+});
+
+test('fresh suite comparisons disclose unauthenticated authored assertion diffs', async () => {
+  const [base, ast] = await runScriptedPair();
+  assert.deepEqual(diffRuns(base, base).tasks.filter(task => task.comparison === 'unverified')
+    .map(task => [task.taskId, task.firstUnverified]), [
+    ['json-patch-rfc6902', 5], ['ast-import-resolver', 5], ['async-dag-scheduler', 5],
+  ]);
+  assert.ok(diffRuns(ast, ast).tasks.every(task => task.comparison === 'equal'));
+  const authored = 'assert.deepEqual({ nested: new Error("same") }, 0, "authored");';
+  assert.equal((await compareNativeFailures(authored, '\n\n' + authored)).comparison.comparison, 'unverified');
+});
+
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
   const sample = (kind: string, value: string) => kind === 'diagnostic'
     ? `test('diagnostic', t => t.diagnostic(${JSON.stringify(value)}));`

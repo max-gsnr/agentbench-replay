@@ -1,6 +1,7 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
+import { turnUnverifiedReasons } from '../../src/harness/diff';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
@@ -439,6 +440,7 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
 function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number }) {
   const turns = trace?.turns.slice(0, step) ?? [];
   const turn = trace?.turns[step - 1];
+  const unverified = turn ? turnUnverifiedReasons(turn) : [];
   const patch = turn?.diff;
   const patchLines = useMemo(() => patch?.replace(/\n$/, '').split('\n'), [patch]);
   const totalTokens = turns.reduce((sum, item) => sum + item.tokens, 0).toLocaleString('en-US');
@@ -462,8 +464,7 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <section><h4>Agent thought</h4><p>{turn.thought}</p></section>
       <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre className="tool-args">{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>
       <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4>
-        {turn.tool.name === 'run_tests' && (!turn.testOutput?.canonical || !!turn.testOutput.unverified?.length) &&
-          <p>Unverified: {turn.testOutput?.unverified?.join('; ') || 'recording lacks comparison metadata'}</p>}
+        {!!unverified.length && <p>Unverified: {unverified.join('; ')}</p>}
         <pre>{turn.output || '(no output)'}</pre>
         {turn.testOutput?.authored && <details><summary>Assertion message as received</summary><pre>{turn.testOutput.authored}</pre></details>}
       </section>

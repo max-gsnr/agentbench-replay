@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { TestEvent } from 'node:test/reporters';
 import { types } from 'node:util';
 import vm from 'node:vm';
-import { renderTests, type ReportRecord } from './test-reporter.js';
+import { capturePrototypes, renderTests, type ReportRecord } from './test-reporter.js';
 
 const timeout = 1000;
 const invoke = new vm.Script('fixtureCurrentTest()', { filename: 'fixture-vm' });
@@ -40,6 +40,8 @@ export async function runFixture(source: string, tests: string) {
       cases.push({ name, run });
     },
   });
+  const prototypes = capturePrototypes(vm.runInContext(
+    '[Object, Array, Map, Set, RegExp, Date, Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError, AggregateError]', context));
   context.fixtureMain = compileFixture(source, 'main.mjs').runInContext(context, { timeout });
   compileFixture(tests, 'main.test.mjs').runInContext(context, { timeout });
   if (!cases.length) throw new Error('No supported fixture tests');
@@ -76,6 +78,6 @@ export async function runFixture(source: string, tests: string) {
   }
   const records: ReportRecord[] = [];
   let output = '';
-  for await (const chunk of renderTests(entries(), () => {}, () => {}, undefined, value => records.push(value))) output += chunk;
+  for await (const chunk of renderTests(entries(), () => {}, () => {}, undefined, value => records.push(value), prototypes)) output += chunk;
   return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output: output.trimEnd(), records };
 }

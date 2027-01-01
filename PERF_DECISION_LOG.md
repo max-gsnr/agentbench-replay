@@ -484,7 +484,7 @@ Round 6 paired speed ratios were **1.0469× / 0.9284×** against PR #12 (**14/25
 
 ## Independent audit — Round 7 (`722e2ba`)
 
-Task comparison now returns `equal`, `different`, or `unverified`. **A reported `equal` means every compared value was fully read and encoded injectively.** This is a guarantee about the compared diagnostic values and tool results, after deliberately excluding runtime noise such as native Error stacks, known workspace path prefixes, and typed aggregate timing. It is not a guarantee about private state or everything a test could observe. Where comparison data is incomplete, `unverified` takes precedence; a known divergence is still reported separately.
+Task comparison now returns `equal`, `different`, or `unverified`. Round 8 below tightens and documents the comparison contract. Where comparison data is incomplete, `unverified` takes precedence; a known divergence is still reported separately.
 
 | Finding | Outcome |
 | --- | --- |
@@ -540,7 +540,63 @@ One final `npm run bench` on the machine above. These are measured medians and m
 | patch generation | 0.029451 | 0.024484–0.109494 |
 | HTTP empty favicon round trip | 0.254754 | 0.189824–0.361933 |
 
-Tests: 51 passed on Node 24.24.0 and 22.12.0. Typecheck, build, benchmark and whitespace check completed. Reviewer coercions, edges, projection, parity, fast-path, hostile, and hostile matrix scripts exited 0. Stock Node boundary returned 1 for the ordinary failure, and deadline exit 124 for getter, proxy and revoked proxy. The comparison UI was not visually verified.
+Tests: 53 passed on Node 24.24.0 and 22.12.0 at the audited main revision, including the two PR #15 review regressions. Typecheck, build, benchmark and whitespace check completed. Reviewer coercions, edges, projection, parity, fast-path, hostile, and hostile matrix scripts exited 0. Stock Node boundary returned 1 for the ordinary failure, and deadline exit 124 for getter, proxy and revoked proxy. The comparison UI was not visually verified.
+
+## Independent audit — Round 8 (`8ca5b1e`)
+
+**Comparison contract.** `equal` means the aligned tool identities, arguments, exit codes, statuses, diffs, retrieved snippets, and comparable output records matched with no detected incomplete region. The comparison covers returned results, not the entire workspace on each tool call: grep returns matching lines, AST lookup returns matching declarations, and syntax-check success does not imply source equality. For failure diagnostics, the projection compares own readable values and supported built-in payloads under an explicit prototype/brand policy. Known intrinsic prototypes are checked against their captured descriptors; unknown or modified prototypes and detected unsupported brands cannot verify equality. It compares values, not property descriptors, getter identity, private fields, or unobservable internal state. Native Error stacks and typed timing are deliberate exclusions. Generated text is stripped only under the existing authentication/uncertainty rules. Workspace-root slots are distinct from authored strings, but the presence of a slot is not proof Node authored the path. Old or insufficient captures and known loss cannot verify equality; a known divergence can still be reported separately.
+
+| Finding | Reproduction and disposition |
+|---|---|
+| Lossy non-test output | The 48,008-character identical syntax-check prefixes now yield `unverified` at turn 1; the retained syntax output segments distinguish normalized placeholders and keep trailing whitespace available for comparison. A grep edit that changes only indentation now diverges at turn 1 because the raw retrieved context is compared; display text stays unchanged. Files and snippets retain returned text, and decoded source with invalid UTF-8 carries a reason. Test reports retain their separate completeness metadata. Tests rotate indentation and over-limit line lengths. |
+| Unsupported shapes | Changing inherited data through a custom prototype, changing boxed payloads under ordinary/null prototypes, and replacing a collection's prototype no longer verifies equality. Native, worker and VM reporters recognize the supported brands; direct VM execution captures the fixture realm's built-ins before running fixture code. Regression tests vary boxed constructors and collections. |
+| Workspace namespace | Error message and URL path segments are encoded separately from ordinary string values. The authored marker vs. actual workspace path now diverges, while independent workspace drift still compares equal. The regression rotates suffixes, including another literal marker in the suffix. |
+| Authored assertion text | Retain the conservative result. Fresh baseline self-replay: **5/8 equal, 3/8 unverified (37.5%)**, all at turn 5: `json-patch-rfc6902`, `ast-import-resolver`, `async-dag-scheduler`. Fresh AST/LSP self-replay: **8/8 equal**. An authored deep equality assertion with a nested Error remains unverified under harmless drift; genuine generated deep/strict and ordinary non-trailer controls stay equal. A future improvement would require authenticating the generated trailing text without removing authored content. |
+| Comparison cost | The supplied prototype reproduced on the audited source: 12.045 → 7.097 µs/diff, 1.72066× paired, 25/25 wins. Comparing the final indexed implementation to JSON serialization with all other Round 8 logic held fixed: **15.703 → 10.591 µs/diff, 1.47762× paired, 25/25 wins**. The comparison matched on fresh bundled self/cross-suite and JSON-roundtripped recordings; malformed non-string and sparse arrays are unverified. This is a diff-loop optimization, not an eval or HTTP speed claim. |
+
+### Paired evaluation and worker profiles
+
+Machine: `devin-box`, Ubuntu 22.04.5, Intel Xeon under KVM, four available CPUs (affinity 0–3), Node 24.24.0. The reviewer measured PR #15 at 0.89910× serial / 0.90459× concurrent on default affinity and 0.97712× / 0.95815× on four CPUs. The final local Round 8 rotation ran 25 alternating-order pairs per schedule with `swapped.mts`, against PR #12 (`1c0db0a`). It checks suite outcomes, tools, exit status and diff parity; cross-version traces are not byte-identical.
+
+| Schedule | Round 8 median (min–max), ms | PR #12 median (min–max), ms | Median paired speed; wins | Candidate first / reference first |
+|---|---:|---:|---:|---:|
+| Serial | 152.783979 (109.962395–374.440252) | 171.941124 (106.146527–321.419013) | 0.95526×; 8/25 | 0.98350× / 0.92068× |
+| Concurrent | 123.421405 (92.799084–274.993601) | 145.341622 (90.908282–228.881891) | 1.02792×; 14/25 | 1.02792× / 1.03758× |
+
+**Serial no-regression was not recovered.** The median paired speed implies about 4.68% more time than PR #12, despite the lower unpaired median; the wide ranges and order strata matter. Concurrent was faster by the paired median in this rotation but is not a cross-machine guarantee. Summed worker turn deltas were +23/+4 ms serial/concurrent; these overlap other work and are not wall-time components.
+
+Worker-local CPU profiles sampled the actual baseline JSON Patch and AST resolver workers using a 100 µs inspector sampling interval in scratch copies (24 profiles per revision). Median per-worker self time attributed to the embedded entry/reporter source rose from **1.963 to 5.771 ms**; pooled sampled time was **68.680 to 143.749 ms**. Round 8 samples include projection, encoding, and prototype descriptor validation (11.911 ms pooled self time for validation). This identifies costs inside the worker, not a sole cause of the wall-time change: the bucket also includes bootstrap/bridge code, other buckets moved, and sampling perturbs execution. Next experiments: cache validation only across boundaries with no user execution and batch canonical records across the worker port, then time each change independently with exact non-latency parity.
+
+### Final standalone benchmark — Round 8
+
+One `npm run bench` on the same machine. Median (min–max), milliseconds; suite outcomes were unchanged at 5/8 and 7/8.
+
+| Operation | Median (min–max), ms |
+|---|---:|
+| eval both suites | 133.432771 (124.873502–140.690415) |
+| eval concurrent scripted pair | 122.012829 (89.719418–148.942218) |
+| diffRuns | 0.006640 (0.005237–0.013092) |
+| store list | 0.081863 (0.068267–0.106503) |
+| store get | 0.026257 (0.022072–0.535059) |
+| HTTP runs | 0.798604 (0.609103–1.419402) |
+| HTTP diff | 0.674964 (0.411188–1.976245) |
+| HTTP run | 0.630547 (0.476032–1.341320) |
+| HTTP static | 0.301917 (0.225481–0.605775) |
+| isolated AST lookup | 0.186573 (0.171097–0.236825) |
+| scripted starter syntax check | 0.079049 (0.077821–0.092357) |
+| scripted starter fixture test | 2.389498 (1.903299–2.989363) |
+| scripted syntax check | 0.090706 (0.083418–0.150688) |
+| scripted fixture test | 1.627011 (1.392397–1.926887) |
+| scripted syntax check (native reference) | 27.192007 (24.312409–34.926335) |
+| scripted fixture test (native reference) | 64.075871 (54.002501–103.564973) |
+| workspace create + close | 0.898932 (0.657145–1.151483) |
+| host-realm fixture test | 45.314066 (40.695740–79.316566) |
+| host-realm fixture test (native reference) | 350.984628 (291.850299–397.391924) |
+| fixture translation + V8 compilation | 0.003667 (0.003457–0.006151) |
+| patch generation | 0.024926 (0.014631–0.051750) |
+| HTTP empty favicon round trip | 0.283393 (0.196024–0.776853) |
+
+Checks: 58 passed on Node 24.24.0 and 22.12.0. Typecheck, build, benchmark and whitespace check completed; exact bundled native/fast trace parity excluding latency and CLI/disk/HTTP parity were reproduced. The comparison UI was not visually verified.
 
 ## Per-hot-spot closure (historical Iteration 4)
 
