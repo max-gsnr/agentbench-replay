@@ -22,7 +22,7 @@ function average(total: Metrics, size: number) {
 function signature(turn?: TraceTurn) {
   if (!turn) return null;
   const output = turn.tool.name === 'run_tests'
-    ? turn.output.replace(/^\s*#? ?duration_ms:?.*(?:\n|$)/gm, '')
+    ? turn.output.match(/^(?:not )?ok \d+ - .+$/gm) ?? []
     : turn.output;
   return JSON.stringify([turn.tool.name, Object.entries(turn.tool.args).sort(), turn.exitCode, turn.diff, output, turn.testStatus]);
 }
