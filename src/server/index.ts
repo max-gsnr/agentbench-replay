@@ -15,6 +15,26 @@ class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+const allowedHost = /^(?:localhost|127\.0\.0\.1|\[::1\]|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+preview\.devinapps\.com)(?::\d{1,5})?$/i;
+
+function validateApiRequest({ headers }: IncomingMessage) {
+  const host = headers.host;
+  if (!host || !allowedHost.test(host)) throw new RequestError(403, 'Host is not allowed');
+  const origin = headers.origin;
+  let matches = origin === undefined;
+  if (origin && /^https?:\/\/[^/?#@]+$/i.test(origin)) {
+    try {
+      const url = new URL(origin);
+      matches = url.host === new URL(url.protocol + '//' + host).host;
+    } catch {
+      matches = false;
+    }
+  }
+  if (!matches || headers['sec-fetch-site'] === 'cross-site') {
+    throw new RequestError(403, 'Cross-origin requests are not allowed');
+  }
+}
+
 function json(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(value));
@@ -47,16 +67,13 @@ export function createApp(options: { runsDir?: string; webDir?: string } = {}) {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = decodeURIComponent(url.pathname);
+      if (path.startsWith('/api/')) validateApiRequest(req);
       if (req.method === 'GET' && path === '/api/runs') return json(res, 200, await store.list());
       if (req.method === 'GET' && path === '/api/tasks') {
         return json(res, 200, suite.map(({ id, title, description }) => ({ id, title, description })));
       }
       if (path === '/api/runs/trigger') {
         if (req.method !== 'POST') throw new RequestError(405, 'Use POST to trigger a run');
-        if (req.headers['sec-fetch-site'] === 'cross-site' ||
-            (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
-          throw new RequestError(403, 'Cross-origin requests are not allowed');
-        }
         const input = await body(req);
         if (!isConfig(input?.config) || input.config === 'openai-compatible') {
           throw new RequestError(400, 'Choose a local scripted config');

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -20,8 +21,21 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   const post = (value: unknown, options?: RequestInit) => get('/api/runs/trigger', {
     method: 'POST', body: JSON.stringify(value), headers: { 'Content-Type': 'application/json' }, ...options,
   });
+  const withHeaders = (headers: Record<string, string>) => new Promise<number | undefined>((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port: address.port, path: '/api/runs', headers }, res => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
 
   assert.deepEqual(await (await get('/api/runs')).json(), []);
+  assert.equal(await withHeaders({ Host: 'foreign.example.test' }), 403);
+  assert.equal(await withHeaders({ Host: 'replay.preview.devinapps.com', Origin: 'https://replay.preview.devinapps.com' }), 200);
+  assert.equal(await withHeaders({ Host: 'replay.preview.devinapps.com.example.test' }), 403);
+  assert.equal(await withHeaders({ Origin: 'https://example.test' }), 403);
+  assert.equal(await withHeaders({ Origin: 'null' }), 403);
   assert.equal((await (await get('/api/tasks')).json()).length, 8);
   assert.equal(await (await get('/')).text(), '<title>Replay</title>');
   assert.equal((await get('/unknown.html')).status, 404);
