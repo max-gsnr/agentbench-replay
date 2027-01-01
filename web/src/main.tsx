@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
 import { costDigits, metricDirection } from './metrics';
+import { providerLabel } from './provider';
+import { readReplayLocation, replaySearch } from './replay-location';
 import './styles.css';
 
 const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
@@ -45,22 +47,24 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 function App() {
+  const [initial] = useState(() => readReplayLocation(window.location.search));
   const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [a, setA] = useState('');
-  const [b, setB] = useState('');
+  const [a, setA] = useState(initial.runA);
+  const [b, setB] = useState(initial.runB);
   const [loaded, setLoaded] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(true);
   const [refreshError, setRefreshError] = useState('');
-  const [view, setView] = useState<'suite' | 'trace'>('suite');
+  const [view, setView] = useState<'suite' | 'trace'>(initial.view === 'diff' ? 'trace' : 'suite');
   const [comparison, setComparison] = useState<{ diff: RunDiff; left: EvalRun; right: EvalRun }>();
   const [filter, setFilter] = useState<Outcome | 'all'>('all');
-  const [taskId, setTaskId] = useState('');
-  const [stepIndex, setStep] = useState(1);
+  const [taskId, setTaskId] = useState(initial.task);
+  const [stepIndex, setStep] = useState(initial.turn);
   const [playing, setPlaying] = useState(false);
   const [running, setRunning] = useState(false);
   const [target, setTarget] = useState<'A' | 'B'>('B');
   const [loadError, setLoadError] = useState('');
+  const [retryComparison, setRetryComparison] = useState(0);
   const [runError, setRunError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -101,10 +105,10 @@ function App() {
   const revisionB = selectedB?.createdAt;
 
   useEffect(() => {
-    if (!a || !b) return;
+    setLoadError('');
+    if (revisionA === undefined || revisionB === undefined) return;
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    setLoadError('');
     Promise.all([
       api<RunDiff>('diff?' + new URLSearchParams({ a, b }), options),
       api<EvalRun>('runs/' + encodeURIComponent(a), options),
@@ -118,7 +122,7 @@ function App() {
       if (!controller.signal.aborted) setLoadError(error.message);
     });
     return () => controller.abort();
-  }, [a, b, revisionA, revisionB]);
+  }, [a, b, revisionA, revisionB, retryComparison]);
 
   const active = comparison?.diff.a === a && comparison.diff.b === b ? comparison : undefined;
   const diff = active?.diff;
@@ -129,6 +133,15 @@ function App() {
   const step = max ? Math.min(stepIndex, max) : 1;
   const selected = target === 'A' ? selectedA : selectedB;
   const config = rerunConfig(selected?.config.id, loaded && !refreshError && !a && !b && !runs.length);
+  const linkedTask = diff ? task?.taskId ?? '' : taskId;
+  const linkedTurn = diff ? step : stepIndex;
+
+  useEffect(() => {
+    const { pathname, search, hash } = window.location;
+    const next = replaySearch(search, { runA: a, runB: b, view: view === 'trace' ? 'diff' : 'overview',
+      task: linkedTask, turn: linkedTurn });
+    if (next !== search) window.history.replaceState(window.history.state, '', pathname + next + hash);
+  }, [a, b, view, linkedTask, linkedTurn]);
 
   useEffect(() => {
     if (max) setStep(current => Math.min(current, max));
@@ -232,15 +245,16 @@ function App() {
             </button>
           </div>
         </section>
-        {refreshError && <Banner error dismiss={() => setRefreshError('')}>{'Could not refresh recordings: ' + refreshError}</Banner>}
+        {refreshError && <Banner error retry={() => setRefresh(value => value + 1)}>{'Could not load recordings: ' + refreshError}</Banner>}
         {runError && <Banner error dismiss={() => setRunError('')}>{runError}</Banner>}
         {notice && <Banner dismiss={() => setNotice('')}>{notice}</Banner>}
         <nav className="tabs" aria-label="Replay views">
           <button aria-current={view === 'suite' ? 'page' : undefined} onClick={() => { setView('suite'); setPlaying(false); }}><span aria-hidden="true">▦</span> Suite Overview</button>
           <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => setView('trace')}><span aria-hidden="true">⌁</span> Time-Travel Diff</button>
         </nav>
-        {loadError ? <p className="banner error" role="alert">{loadError}</p>
-          : !loaded || (a && b && !diff) ? <p className="empty" role="status">Loading comparison…</p>
+        {loadError ? <Banner error retry={() => setRetryComparison(value => value + 1)}>{'Could not load comparison: ' + loadError}</Banner>
+          : !loaded || (selectedA && selectedB && !diff) ? <p className="empty" role="status">Loading comparison…</p>
+          : refreshError && !diff ? null
           : !diff ? <p className="empty">No recordings yet. Run the local suite to start a trace.</p>
           : view === 'suite' ? <Overview diff={diff} filter={filter} setFilter={setFilter} openTask={openTask} />
           : !task ? <p className="empty">These runs have no shared tasks to replay.</p>
@@ -268,7 +282,7 @@ function App() {
                   const label = 'Run A: ' + (l ? toolLabels[l.tool.name] : 'No turn') + ' / Run B: ' + (r ? toolLabels[r.tool.name] : 'No turn');
                   const short = [...new Set([l, r].flatMap(turn => turn ? [toolShort[turn.tool.name]] : []))].join(' / ');
                   const description = label + ' · ' + turnLegend.find(item => item.state === (state || 'tool'))?.label;
-                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{index + 1 === task.firstDivergence && <i />}</button>;
+                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{state === 'bad' && <i className="failure-dot" />}{index + 1 === task.firstDivergence && <i className="divergence-dot" />}</button>;
                 })}
               </div>
               <div className="turn-legend" aria-label="Timeline legend">{turnLegend.map(({ state, label }) => <span key={state} className={state}>{label}</span>)}</div>
@@ -284,15 +298,21 @@ function App() {
   );
 }
 
-function Banner({ children, error, dismiss }: { children: string; error?: boolean; dismiss: () => void }) {
-  return <div className={'banner dismissible' + (error ? ' error' : '')}><span role={error ? 'alert' : 'status'}>{children}</span><button type="button" onClick={dismiss} aria-label="Dismiss message">×</button></div>;
+function Banner({ children, error, dismiss, retry }: { children: string; error?: boolean; dismiss?: () => void; retry?: () => void }) {
+  return <div className={'banner dismissible' + (error ? ' error' : '')}>
+    <span role={error ? 'alert' : 'status'}>{children}</span>
+    {retry && <button className="secondary" type="button" onClick={retry}>Retry</button>}
+    {dismiss && <button className="dismiss-button" type="button" onClick={dismiss} aria-label="Dismiss message">×</button>}
+  </div>;
 }
 
 function RunPicker({ side, runs, value, choose }: { side: 'A' | 'B'; runs: RunSummary[]; value: string; choose: (side: 'A' | 'B', value: string) => void }) {
   const current = runs.find(run => run.id === value);
+  const provider = providerLabel(current?.config);
   return <label className="picker">
     <span className={'side side-' + side}>{side}</span>
-    <span className="picker-inner"><span>RUN {side} <span className="picker-role">/ {side === 'A' ? 'REFERENCE' : 'CANDIDATE'}</span></span>
+    <span className="picker-inner"><span className="picker-heading"><span>RUN {side} <span className="picker-role">/ {side === 'A' ? 'REFERENCE' : 'CANDIDATE'}</span></span>
+      {provider && <span className="provider-badge">{provider}</span>}</span>
       <select aria-label={'Run ' + side} title={current?.id} value={value} disabled={!runs.length} onChange={event => choose(side, event.target.value)}>
         {!runs.length && <option value="">No recordings</option>}
         {runs.map(run => <option key={run.id} value={run.id}>{run.id === run.config.id ? 'Demo' : run.id.startsWith(run.config.id + '-') ? run.id.slice(run.config.id.length + 1) : run.id} · {run.passedCount}/{run.taskCount} · {run.config.label}</option>)}
@@ -357,6 +377,8 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
 function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number }) {
   const turns = trace?.turns.slice(0, step) ?? [];
   const turn = trace?.turns[step - 1];
+  const totalTokens = turns.reduce((sum, item) => sum + item.tokens, 0).toLocaleString('en-US');
+  const totalLatency = turns.reduce((sum, item) => sum + item.latencyMs, 0);
   let testStatus = 'Not run';
   for (const item of turns) {
     if (item.tool.name === 'apply_edit' && item.exitCode === 0) testStatus = 'Not run';
@@ -365,8 +387,8 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
   return <article className="inspector">
     <header><span className={'side side-' + side}>{side}</span><h3>{title}</h3></header>
     <div className="inspector-stats">
-      <span><b>{turns.reduce((sum, item) => sum + item.tokens, 0).toLocaleString('en-US')}</b> tokens</span>
-      <span><b>{turns.reduce((sum, item) => sum + item.latencyMs, 0)}</b> ms</span>
+      <span>{turn ? <><b>+{turn.tokens.toLocaleString('en-US')} tok</b> ({totalTokens} total)</> : <>{totalTokens} tok total</>}</span>
+      <span>{turn ? <><b>+{turn.latencyMs} ms</b> ({totalLatency} ms total)</> : <>{totalLatency} ms total</>}</span>
       <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
     </div>
     {!turn ? <p className="missing-turn">This run has no turn at this step.</p> : <div className="turn-detail">

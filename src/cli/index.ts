@@ -6,14 +6,21 @@ import { readRun, requireUnusedRunPath, RunStore, validRunId, writeRun } from '.
 import { createApp } from '../server/index.js';
 import { suite } from '../tasks/suite.js';
 
-const usage = [
-  'agentbench-replay list-tasks',
-  'agentbench-replay run --config <baseline-grep-v1|ast-lsp-v2|openai-compatible> [--task <id>] [--out <path> [--force]] [--trust-provider-code]',
-  'agentbench-replay diff <runA.json> <runB.json>',
-  'agentbench-replay serve [--port 4173]',
-].join('\n');
+const commands = new Map([
+  ['list-tasks', ['list-tasks', 'List task IDs and titles.']],
+  ['run', ['run --config <baseline-grep-v1|ast-lsp-v2|openai-compatible> [--task <id>] [--out <path> [--force]] [--trust-provider-code]', 'Run one task or the suite and save a recording.']],
+  ['diff', ['diff <runA.json> <runB.json>', 'Compare two recordings and print the result as JSON.']],
+  ['serve', ['serve [--port 4173]', 'Serve the local replay UI.']],
+]);
+const usage = [...commands.values()].map(([command]) => 'agentbench-replay ' + command).join('\n');
 
 async function main(command: string | undefined, args: string[]) {
+  const help = command && commands.get(command);
+  const delimiter = args.indexOf('--');
+  if (help && args.slice(0, delimiter < 0 ? undefined : delimiter).some(arg => arg === '--help' || arg === '-h')) {
+    console.log('Usage: agentbench-replay ' + help[0] + '\n\n' + help[1]);
+    return;
+  }
   switch (command) {
     case 'list-tasks':
       if (args.length) throw new Error(usage);
