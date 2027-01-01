@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 5 for the latest measurements and Rounds 1–4 for historical audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 9 for the latest measurements and Rounds 1–8 for earlier audit results.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -596,7 +596,62 @@ One `npm run bench` on the same machine. Median (min–max), milliseconds; suite
 | patch generation | 0.024926 (0.014631–0.051750) |
 | HTTP empty favicon round trip | 0.283393 (0.196024–0.776853) |
 
-Checks: 58 passed on Node 24.24.0 and 22.12.0. Typecheck, build, benchmark and whitespace check completed; exact bundled native/fast trace parity excluding latency and CLI/disk/HTTP parity were reproduced. The comparison UI was not visually verified.
+Checks at the Round 8 benchmark revision: 58 passed on Node 24.24.0 and 22.12.0. The post-review workspace-normalization regression brought merged PR #16 to 59. Typecheck, build, benchmark and whitespace check completed; exact bundled native/fast trace parity excluding latency and CLI/disk/HTTP parity were reproduced. The comparison UI was not visually verified.
+
+## Independent audit — Round 9 (`633b76b`)
+
+The Round 8 contract above covers returned data with no **detected** incompleteness, not every internal slot an object could have or the integrity of an edited recording. Fresh self-comparison is now **8/8 equal on each suite**; pass outcomes remain **5/8 baseline, 7/8 AST/LSP**.
+
+| Decision and goal | Problem and reason | Possible new problem and mitigation |
+|---|---|---|
+| Fail closed for null prototypes; probe known hidden brands | Erasing the prototype of a URL, Locale, or URLSearchParams let its intrinsic payload escape an own-property walk. Null-prototype objects are now unverified; captured intrinsic getters also detect the three brands under Object.prototype. Ordinary supported objects still compare their recorded fields. | Genuine null-prototype records now lose verified equality. There is no exhaustive JavaScript plain-record brand predicate: unrecognized objects reparented to Object.prototype can still hide intrinsic state. Add intrinsic probes as needed, or require trusted construction provenance before treating a value as a plain record. |
+| Validate recording completeness and context where compared | Missing results or uncertainty arrays, empty canonical or syntax segments, and malformed snippets previously certified equality or threw. Require recorded evidence; sparse/non-string records are invalid. Validate snippets before comparing or rendering them. Reviewer CLI and HTTP comparisons reported `unverified` for omitted results; malformed context returned HTTP 200 and `unverified`. | Older recordings can load but may not verify; rerun to generate the metadata. The inspector skips malformed entries and shows the uncertainty reason. These are structural checks, not protection against arbitrary edits to a valid-looking recording; a versioned schema and explicit provenance could strengthen future import validation. |
+| Authenticate generated assertion trailers using the captured prototypes | The three turn-5 baseline failures could not authenticate their operand shapes. Check captured prototypes and descriptors and require exact reconstruction of the generated message before removing it. | Re-inspection is bounded and only allowed on supported safe operands. If the trailer is authored, mutated, or cannot be reproduced, retain its text and return `unverified`. In particular, authored nested-error assertion drift is still unverified. |
+| Validate syntax diagnostic bytes before assigning uncertainty | The decoded replacement character could be authored UTF-8 or the result of invalid output bytes. Streaming validation per pipe distinguishes these without dropping the decoded display. | Separate decoder work adds cost on the subprocess path; keep streaming and retain the existing output cap. A successful syntax check whose output never carried an invalid source byte can still be equal: this does not certify source-file byte equality. |
+| Keep indexed comparison; do not ship batching | The reviewer’s validated JSON serialization control took 13.335 vs 8.954 µs/diff indexed (1.486×, 25/25 indexed wins). Local rerun against audited main: 15.133 vs 10.398 µs/diff (25/25 indexed wins). Batching up to 32 worker messages gave the reviewer 1.00723× serial (15/25) and 0.95935× concurrent (8/25); local replication gave 1.02214× (14/25) and 0.96940× (9/25), respectively. | The comparison-only gain is not suite speed. Batching can also lose unflushed records on timeout; keep the current protocol. If revisited, require failure-path parity and consistent improvement across both schedules and orders. |
+| Keep performance results tied to their workload and host | PR #12 speed did not consistently return. Report separate paired and standalone ranges instead of inferring speed across hosts or protocols. | Worker, VM and other timings overlap and do not isolate a cause. Profile phases inside the worker and measure individual changes with matching outputs and repeated alternating orders; avoid caching across fixture execution without proven invalidation. |
+
+### Paired evaluation
+
+Local machine: `devin-box`, Ubuntu 22.04.5, Intel Xeon under KVM, CPU affinity 0–3, Node 24.24.0/npm 11.21.3. The supplied `swapped.mts` used one warm-up and 25 alternating pairs per schedule against PR #12 (`1c0db0a`), with task outcome, tool, exit, status and patch parity, not byte-for-byte cross-version trace parity. Speed is the median of per-pair reference/candidate wall time.
+
+| Schedule | Round 9 median (min–max), ms | PR #12 median (min–max), ms | Median paired speed; wins | Candidate first / reference first |
+|---|---:|---:|---:|---:|
+| Serial | 124.973491 (97.099127–198.157567) | 117.685397 (89.835552–204.747893) | 0.92205×; 8/25 | 0.91351× / 0.93156× |
+| Concurrent | 105.366514 (81.486903–162.065768) | 87.813972 (75.355799–130.930329) | 0.88521×; 2/25 | 0.88054× / 0.89247× |
+
+The reviewer measured the audited main at **0.96675× serial / 0.99796× concurrent** on default affinity and **0.98338× / 0.92849×** on four CPUs. The independent standalone medians were 79.794/83.048 ms serial and 46.736/40.681 ms concurrent in two default-affinity runs. These are not paired with the local measurements and cannot identify a change in execution speed.
+
+### Final standalone benchmark — Round 9
+
+Single `npm run bench` invocation, same local machine and Node version; medians and observed ranges in milliseconds.
+
+| Operation | Median (min–max), ms |
+|---|---:|
+| eval both suites | 119.723599 (113.043797–128.164155) |
+| eval concurrent scripted pair | 129.486541 (123.782032–140.107925) |
+| diffRuns | 0.008291 (0.006228–0.028052) |
+| store list | 0.081645 (0.073526–0.223388) |
+| store get | 0.027306 (0.026171–0.393096) |
+| HTTP runs | 0.900869 (0.655182–1.816392) |
+| HTTP diff | 0.500376 (0.457814–0.641053) |
+| HTTP run | 0.590224 (0.508239–0.855541) |
+| HTTP static | 0.352719 (0.231715–0.648657) |
+| isolated AST lookup | 0.214698 (0.189118–0.245095) |
+| scripted starter syntax check | 0.090700 (0.087813–0.113540) |
+| scripted starter fixture test | 2.167248 (1.733084–2.387939) |
+| scripted syntax check | 0.100838 (0.084392–0.248782) |
+| scripted fixture test | 1.604772 (1.306543–2.724179) |
+| scripted syntax check (native reference) | 33.682741 (26.739517–65.562865) |
+| scripted fixture test (native reference) | 64.452179 (53.389774–103.378936) |
+| workspace create + close | 0.636451 (0.574468–0.753017) |
+| host-realm fixture test | 42.512868 (38.495651–55.605161) |
+| host-realm fixture test (native reference) | 297.059917 (276.907262–420.998914) |
+| fixture translation + V8 compilation | 0.004079 (0.003702–0.005000) |
+| patch generation | 0.015427 (0.014832–0.022163) |
+| HTTP empty favicon round trip | 0.170257 (0.133245–0.209727) |
+
+Checks: 62 passed on Node 24.24.0 and Node 22.12.0; typecheck, build and benchmark completed. Reviewer backend checks reproduced exact bundled native/fast trace parity excluding latency and run identity/date. Stock Node still timed out in the getter, proxy and revoked-proxy controls before reporting (124; ordinary Error control exited 1). The comparison UI was not visually verified.
 
 ## Per-hot-spot closure (historical Iteration 4)
 

@@ -24,6 +24,9 @@ const prototypes = capturePrototypes(constructors);
 const weakDeref = WeakRef.prototype.deref;
 const unregister = FinalizationRegistry.prototype.unregister;
 const unusedToken = {};
+const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, 'href').get;
+const localeBaseName = Object.getOwnPropertyDescriptor(Intl.Locale.prototype, 'baseName').get;
+const searchParamsSize = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'size').get;
 function unchangedPrototype(proto, table) {
   if (proto === null) return true;
   const original = table.get(proto);
@@ -49,7 +52,7 @@ function isTestWrapper(value, proto) {
     keys.every(key => !descriptors[key].enumerable);
 }
 
-function matchesGeneratedMessage(message, actual, expected, operator, diff) {
+function matchesGeneratedMessage(message, actual, expected, operator, diff, allowed) {
   if (typeof operator !== 'string' || (diff !== undefined && diff !== 'simple' && diff !== 'full')) return false;
   const seen = new WeakSet();
   let remaining = 512;
@@ -59,9 +62,10 @@ function matchesGeneratedMessage(message, actual, expected, operator, diff) {
     if (value === null || typeof value !== 'object' || seen.has(value)) return true;
     const proto = Reflect.getPrototypeOf(value);
     const nativeError = types.isNativeError(value);
+    if (!unchangedPrototype(proto, allowed)) return false;
     if (proto === null || proto === Object.prototype) {
       if (nativeError || types.isArgumentsObject(value) || types.isModuleNamespaceObject(value)) return false;
-    } else if (!(proto === Array.prototype && Array.isArray(value)) &&
+    } else if (!(allowed.get(proto)?.[2] === 'Array' && Array.isArray(value)) &&
       !(nativeError && prototypes.has(proto) && proto !== Array.prototype)) return false;
     seen.add(value);
     for (const key of Reflect.ownKeys(value)) {
@@ -156,13 +160,16 @@ function describeFailure(error, workspace, nesting, record, allowed) {
       (value === error && isError && isTestWrapper(value, proto) && unchangedPrototype(Error.prototype, allowed));
     const supported = kind ? expected === kind : isError ? !!expected && expected.endsWith('Error') ||
       (value === error && isTestWrapper(value, proto)) :
-      (proto === null || expected === 'Object') && !(
+      expected === 'Object' && !(
         types.isBoxedPrimitive(value) || types.isPromise(value) || types.isAnyArrayBuffer(value) ||
         types.isArrayBufferView(value) || types.isWeakMap(value) || types.isWeakSet(value) ||
         types.isMapIterator(value) || types.isSetIterator(value) || types.isGeneratorObject(value) ||
         types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value) ||
         safely(() => { weakDeref.call(value); return true; }, false) ||
-        safely(() => { unregister.call(value, unusedToken); return true; }, false)
+        safely(() => { unregister.call(value, unusedToken); return true; }, false) ||
+        safely(() => { urlHref.call(value); return true; }, false) ||
+        safely(() => { localeBaseName.call(value); return true; }, false) ||
+        safely(() => { searchParamsSize.call(value); return true; }, false)
       );
     if (!supported || !checkPrototype()) reasons.add('unsupported object prototype or brand');
     const ctor = proto && read(proto, 'constructor');
@@ -233,10 +240,14 @@ function describeFailure(error, workspace, nesting, record, allowed) {
     if (supported && !checkPrototype()) reasons.add('unsupported object prototype or brand');
     if (isError) {
       if (message !== undefined) {
+        const authentic = () => {
+          const actual = assertions?.find(([key]) => key === 'actual')?.[1];
+          const expected = assertions?.find(([key]) => key === 'expected')?.[1];
+          return result.generatedMessage === true && name === 'AssertionError' &&
+            matchesGeneratedMessage(message, actual, expected, result.operator, result.diff, allowed);
+        };
         if (regenerate && result.generatedMessage === true) {
-          const actual = assertions.find(([key]) => key === 'actual')?.[1];
-          const expected = assertions.find(([key]) => key === 'expected')?.[1];
-          if (name !== 'AssertionError' || !matchesGeneratedMessage(message, actual, expected, result.operator, result.diff)) {
+          if (!authentic()) {
             reasons.add('assertion message does not match reproducible generated text');
             record({ authored: message });
           }
@@ -248,6 +259,7 @@ function describeFailure(error, workspace, nesting, record, allowed) {
             start = start === 0 ? -1 : message.lastIndexOf(header, start - 1)) {
             const suffix = message.slice(start + header.length);
             if (/^(?:\n\.\.\. Skipped lines)?\n\n/.test(suffix) && /^[+-] /m.test(suffix)) {
+              if (authentic()) break;
               reasons.add('assertion message contains an unauthenticated diff');
               record({ authored: message });
               if (regenerate) message = message.slice(0, start);

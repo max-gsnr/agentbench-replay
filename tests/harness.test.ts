@@ -839,15 +839,68 @@ test('malformed canonical arrays are not eligible for verified replay equality',
   }
 });
 
-test('fresh suite comparisons disclose unauthenticated authored assertion diffs', async () => {
+test('fresh suites authenticate generated assertion trailers but not authored ones', async () => {
   const [base, ast] = await runScriptedPair();
-  assert.deepEqual(diffRuns(base, base).tasks.filter(task => task.comparison === 'unverified')
-    .map(task => [task.taskId, task.firstUnverified]), [
-    ['json-patch-rfc6902', 5], ['ast-import-resolver', 5], ['async-dag-scheduler', 5],
-  ]);
-  assert.ok(diffRuns(ast, ast).tasks.every(task => task.comparison === 'equal'));
+  for (const run of [base, ast]) {
+    assert.deepEqual(diffRuns(run, JSON.parse(JSON.stringify(run))).tasks.map(task => task.comparison), Array(8).fill('equal'));
+  }
   const authored = 'assert.deepEqual({ nested: new Error("same") }, 0, "authored");';
   assert.equal((await compareNativeFailures(authored, '\n\n' + authored)).comparison.comparison, 'unverified');
+  const mutated = `try { assert.deepEqual([1], [2]); }
+    catch (error) { error.message = 'authored ' + error.message; throw error; }`;
+  assert.equal((await compareNativeFailures(mutated, mutated)).comparison.comparison, 'unverified');
+});
+
+test('prototype-erased built-ins do not certify equality of hidden payloads', async () => {
+  for (const [ctor, proto, prop, before, after] of [
+    ['URL', 'URL.prototype', 'href', 'https://example.test/old', 'https://example.test/new'],
+    ['Intl.Locale', 'Intl.Locale.prototype', 'baseName', 'en-US', 'en-GB'],
+    ['URLSearchParams', 'URLSearchParams.prototype', 'size', 'a=old', 'a=new&b=new'],
+  ]) for (const parent of ['null', 'Object.prototype']) {
+    const body = (arg: string) => `
+      const value = Object.setPrototypeOf(new ${ctor}(${JSON.stringify(arg)}), ${parent});
+      const get = Object.getOwnPropertyDescriptor(${proto}, '${prop}').get;
+      assert.deepEqual(get.call(value), get.call(new ${ctor}(${JSON.stringify(arg)})));
+      throw Error('outer', { cause: value });`;
+    assert.equal((await compareNativeFailures(body(before), body(after))).comparison.comparison, 'unverified');
+  }
+  const plain = 'throw Error("outer", {cause: Object.assign(Object.create(null), {leaf: 1})});';
+  assert.equal((await compareNativeFailures(plain, plain)).comparison.comparison, 'unverified');
+});
+
+test('partial test recordings and malformed retrieved context cannot verify equality', async () => {
+  const run = await runEval('baseline-grep-v1', { taskIds: ['lru-ttl-cache'] });
+  const task = run.tasks[0], turn = task.turns.at(-1)!;
+  const wrap = (item: typeof turn) => ({ ...run, tasks: [{ ...task, turns: [item] }] });
+  assert.equal(diffRuns(wrap(turn), wrap(turn)).tasks[0].comparison, 'equal');
+  for (const patch of [{ results: undefined }, { unverified: undefined }, { canonical: [] }, { incomplete: undefined }]) {
+    const partial = wrap({ ...turn, testOutput: { ...turn.testOutput!, ...patch } }) as typeof run;
+    const loaded = JSON.parse(JSON.stringify(partial));
+    assert.equal(diffRuns(wrap(turn), loaded).tasks[0].comparison, 'unverified');
+    assert.equal(diffRuns(loaded, loaded).tasks[0].comparison, 'unverified');
+  }
+  for (const context of [undefined, [null], ['bad'], [{ file: 'a', label: 'b', content: null }]]) {
+    const malformed = wrap({ ...turn, context: context as typeof turn.context });
+    assert.equal(diffRuns(malformed, malformed).tasks[0].comparison, 'unverified');
+  }
+});
+
+test('syntax diagnostics distinguish invalid UTF-8 from a literal replacement character', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.mjs': "let = '�' #" } });
+  try {
+    const result = await workspace.run('lsp_diagnostics', {});
+    assert.equal(result.exitCode, 1);
+    assert.match(result.output, /�/);
+    const turn = { ...task.turns[0], ...result, tool: { name: 'lsp_diagnostics' as const, args: {} } };
+    const compare = (item: typeof turn) => {
+      const trace = { ...run, tasks: [{ ...task, turns: [item] }] };
+      return diffRuns(trace, trace).tasks[0].comparison;
+    };
+    assert.equal(compare(turn), 'equal');
+    assert.equal(compare({ ...turn, outputSegments: [] }), 'unverified');
+  } finally { await workspace.close(); }
 });
 
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
