@@ -224,6 +224,72 @@ test('replay ignores Node TAP runtime fields but preserves assertion details at 
   }
 });
 
+test('structured replay preserves generated reporter-like output and ignores real reporter runtime fields', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const original = run.tasks[0];
+  const record = async (stdout: string, stderr: string, delay = 0, offset = '', actual = 2) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+      'main.test.mjs': offset + `import test from 'node:test';
+import assert from 'node:assert/strict';
+test('same assertion', async () => {
+  process.stdout.write(${JSON.stringify(stdout)});
+  process.on('exit', () => process.stderr.write(${JSON.stringify(stderr)}));
+  await new Promise(resolve => setTimeout(resolve, ${delay}));
+  assert.equal(${actual}, 7);
+});`,
+    } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.equal(result.testStatus, 'failed');
+      assert.equal(result.testOutput?.stdout, stdout.slice(0, 48_000));
+      assert.equal(result.testOutput?.stderr, stderr);
+      assert.match(result.testOutput!.report, new RegExp('actual: ' + actual));
+      const turn = { ...original.turns.at(-1)!, ...result };
+      return { ...run, tasks: [{ ...original, turns: [turn] }] };
+    } finally { await workspace.close(); }
+  };
+  const pieces = ['TAP version 13', '# Subtest: same assertion', '# duration_ms 1.23', 'ok 1',
+    'not ok 1', '---', '  duration_ms: 7', '  stack: value', '...', '# todo 0', ' ', '\r', '\0', '🙂'];
+  let seed = 73;
+  const generated = () => Array.from({ length: 24 }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return pieces[seed % pieces.length];
+  }).join('\n');
+  const compare = (a: Awaited<ReturnType<typeof record>>, b: Awaited<ReturnType<typeof record>>) =>
+    diffRuns(a, b).tasks[0].firstDivergence;
+  const yaml = 'TAP version 13\n---\n  duration_ms: 1\n  stack: value\n...\n';
+  for (const [stdout, stderr] of [[yaml, 'late stderr\n'], ['', ''], ...Array.from({ length: 5 }, () => [generated(), generated()])]) {
+    const [base, rerun, changedOut, changedErr] = await Promise.all([
+      record(stdout, stderr), record(stdout, stderr, 19, '\n\n'),
+      record(stdout + '\n', stderr), record(stdout, stderr + ' '),
+    ]);
+    assert.equal(compare(base, rerun), null);
+    assert.equal(compare(base, changedOut), 1);
+    assert.equal(compare(base, changedErr), 1);
+  }
+  const [first, changedYaml, changedAssertion, truncated, changedTail] = await Promise.all([
+    record(yaml, ''), record(yaml.replace(': 1', ': 2').replace('value', 'other'), ''),
+    record(yaml, '', 0, '', 3), record(yaml.repeat(1200) + 'a', ''), record(yaml.repeat(1200) + 'b', ''),
+  ]);
+  assert.equal(compare(first, changedYaml), 1);
+  assert.equal(compare(first, changedAssertion), 1);
+  assert.equal(truncated.tasks[0].turns[0].output, changedTail.tasks[0].turns[0].output);
+  assert.equal(compare(truncated, changedTail), 1);
+});
+
+test('legacy replay rechecks the raw value of a frozen output getter', async () => {
+  const run = await readRun('runs/ast-lsp-v2.json');
+  const task = run.tasks.find(({ passed }) => !passed)!;
+  const turn = task.turns.at(-1)!;
+  let output = turn.output;
+  const getter = Object.freeze({ ...turn, get output() { return output; } });
+  const recording = (last: typeof turn) => ({ ...run, tasks: [{ ...task, turns: [last] }] });
+  const other = recording({ ...turn, output: output.replace(/duration_ms: [\d.]+/g, 'duration_ms: 300') });
+  assert.equal(diffRuns(recording(getter), other).tasks[0].firstDivergence, null);
+  output = output.replace(/^  actual: true$/m, '  actual: false');
+  assert.equal(diffRuns(recording(getter), other).tasks[0].firstDivergence, 1);
+});
+
 test('equivalent reruns ignore runtime noise; invalid selections and provider actions are rejected', async () => {
   const selection = { taskIds: ['lru-ttl-cache'] };
   const a = await runEval('baseline-grep-v1', selection);

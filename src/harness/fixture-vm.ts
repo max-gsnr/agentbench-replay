@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { tap, type TestEvent } from 'node:test/reporters';
+import type { TestEvent } from 'node:test/reporters';
 import { types } from 'node:util';
 import vm from 'node:vm';
+import { renderTests } from './test-reporter.js';
 
 const timeout = 1000;
 const invoke = new vm.Script('fixtureCurrentTest()', { filename: 'fixture-vm' });
@@ -67,7 +68,7 @@ export async function runFixture(source: string, tests: string) {
   const failed = cases.length - pass;
   async function* entries() { yield* events; }
   let output = '';
-  for await (const chunk of tap(entries())) output += chunk;
+  for await (const chunk of renderTests(entries(), () => {}, () => {})) output += chunk;
   output += ['1..' + cases.length, '# tests ' + cases.length, '# suites 0', '# pass ' + pass, '# fail ' + failed,
     '# cancelled 0', '# skipped 0', '# todo 0'].join('\n');
   return { exitCode: failed ? 1 : 0, testStatus: failed ? 'failed' as const : 'passed' as const, output };

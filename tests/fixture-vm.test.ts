@@ -131,7 +131,8 @@ test('uncertified bytes retain native ESM diagnostics and native test execution'
     assert.match(diagnostics.output, /SyntaxError:/);
     const result = await workspace.run('run_tests', {});
     assert.equal(result.testStatus, 'failed');
-    assert.match(result.output, /^# duration_ms /m);
+    assert.match(result.testOutput?.report ?? '', /name: 'SyntaxError'/);
+    assert.doesNotMatch(result.output, /^# duration_ms /m);
   } finally {
     await workspace.close();
   }
