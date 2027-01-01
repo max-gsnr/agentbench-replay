@@ -5,9 +5,9 @@ import { openAIProvider, type AgentAction } from './providers.js';
 import { Workspace } from './tools.js';
 
 export const configs: Record<ConfigId, AgentConfig> = {
-  'baseline-grep-v1': { id: 'baseline-grep-v1', label: 'Baseline · Grep', description: 'Scripted agent using line search and full-file reads.' },
-  'ast-lsp-v2': { id: 'ast-lsp-v2', label: 'AST + Diagnostics', description: 'Scripted agent using syntax-tree retrieval and diagnostics.' },
-  'openai-compatible': { id: 'openai-compatible', label: 'OpenAI-compatible', description: 'Optional live model using an OpenAI-compatible endpoint.' },
+  'baseline-grep-v1': { id: 'baseline-grep-v1', provider: 'scripted-replay', label: 'Baseline · Grep', description: 'Scripted agent using line search and full-file reads.' },
+  'ast-lsp-v2': { id: 'ast-lsp-v2', provider: 'scripted-replay', label: 'AST + Diagnostics', description: 'Scripted agent using syntax-tree retrieval and diagnostics.' },
+  'openai-compatible': { id: 'openai-compatible', provider: 'openai-compatible', label: 'OpenAI-compatible', description: 'Optional live model using an OpenAI-compatible endpoint.' },
 };
 
 export function isConfig(value: unknown): value is ConfigId {

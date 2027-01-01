@@ -9,6 +9,7 @@ export interface EvalTask {
 }
 export interface AgentConfig {
   id: ConfigId;
+  provider?: 'scripted-replay' | 'openai-compatible';
   label: string;
   description: string;
 }

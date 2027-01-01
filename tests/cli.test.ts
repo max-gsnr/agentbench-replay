@@ -49,3 +49,19 @@ test('concurrent non-forced saves cannot overwrite the winning recording', async
   assert.match(rejected?.reason.message, /Recording already exists:.*--force/);
   assert.deepEqual(await readRun(out), entries[results.findIndex(result => result.status === 'fulfilled')]);
 });
+
+test('CLI subcommand help exits successfully and prints the relevant usage', async () => {
+  for (const [subcommand, example] of [
+    ['list-tasks', 'List task IDs'],
+    ['run', '--config'],
+    ['diff', '<runA.json> <runB.json>'],
+    ['serve', '--port 4173'],
+  ]) {
+    for (const flag of ['--help', '-h']) {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--import', 'tsx', cli, subcommand, flag]);
+      assert.ok(stdout.startsWith('Usage: agentbench-replay ' + subcommand));
+      assert.ok(stdout.includes(example));
+      assert.equal(stderr, '');
+    }
+  }
+});

@@ -50,6 +50,8 @@ h1 span { color: var(--lime); }
 .side-B { color: var(--lime); background: #283723; }
 .picker-inner { min-width: 0; display: flex; flex-direction: column; flex: 1; gap: 3px; }
 .picker-inner > span { color: var(--dim); font: 700 10px var(--mono); letter-spacing: .1em; }
+.picker-heading { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.provider-badge { color: var(--muted); background: #212733; border-radius: 3px; padding: 1px 4px; letter-spacing: 0; }
 .picker-role { font-weight: 400; }
 select { color: var(--fg); background: var(--panel); border: 0; font-size: 13px; padding-right: 7px; }
 .picker select { min-width: 0; width: 100%; text-overflow: ellipsis; }
@@ -112,7 +114,7 @@ td { color: var(--muted); font-size: 12px; }
 .banner, .empty { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 14px; color: var(--muted); }
 .banner { margin-top: 10px; }
 .banner.dismissible { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 10px; font-size: 13px; }
-.dismissible button { padding-inline: 5px; min-width: 24px; font-size: 20px; }
+.dismissible .dismiss-button { padding-inline: 5px; min-width: 24px; font-size: 20px; }
 .error { color: var(--red); }
 .trace-head { margin-top: 6px; }
 .trace-head .eyebrow { margin-bottom: 6px; }
@@ -134,10 +136,13 @@ td { color: var(--muted); font-size: 12px; }
 .turn-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 4px 0; color: var(--muted); font: 500 10px var(--mono); }
 .turn-legend span::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin-right: 5px; vertical-align: 1px; }
 .turns .good, .turn-legend .good { color: var(--green); }
-.turns .bad, .turn-legend .bad { color: var(--red); }
+.turns button.bad, .turns button.bad:hover, .turn-legend .bad { color: var(--red); }
+.turns button.bad { background: #2e1d24; }
 .turns .edit, .turn-legend .edit { color: var(--blue); }
-.turns button[aria-pressed="true"] { border-color: var(--lime); background: #202820; }
-.turns i { position: absolute; width: 4px; height: 4px; background: var(--lime); top: 4px; right: 4px; border-radius: 50%; }
+.turns button[aria-pressed="true"], .turns button[aria-pressed="true"]:hover { border-color: var(--fg); box-shadow: 0 0 0 1px var(--fg); }
+.turns i { position: absolute; width: 5px; height: 5px; top: 4px; border-radius: 50%; }
+.turns .failure-dot { background: var(--red); left: 4px; }
+.turns .divergence-dot { background: var(--lime); right: 4px; }
 .inspectors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; margin-top: 12px; }
 .inspector { border: 1px solid var(--border); border-radius: 9px; background: var(--panel); }
 .inspector header { display: flex; align-items: center; gap: 9px; padding: 10px 12px; }
