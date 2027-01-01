@@ -17,9 +17,18 @@ class RequestError extends Error {
 
 const allowedHost = /^(?:localhost|127\.0\.0\.1|\[::1\]|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+preview\.devinapps\.com)(?::\d{1,5})?$/i;
 
-function validateApiRequest({ headers }: IncomingMessage) {
+function hostnameFromAuthority(authority: string) {
+  const hostname = /^(\[[\da-f:.]+\]|[a-z\d.-]+)(?::\d{1,5})?$/i.exec(authority)?.[1].toLowerCase();
+  if (!hostname?.startsWith('[')) return hostname;
+  try { return new URL('http://' + hostname).hostname; }
+  catch { return undefined; }
+}
+
+function validateApiRequest({ headers }: IncomingMessage, configuredHostname?: string) {
   const host = headers.host;
-  if (!host || !allowedHost.test(host)) throw new RequestError(403, 'Host is not allowed');
+  if (!host || (!allowedHost.test(host) && (!configuredHostname || hostnameFromAuthority(host) !== configuredHostname))) {
+    throw new RequestError(403, 'Host is not allowed');
+  }
   const origin = headers.origin;
   let matches = origin === undefined;
   if (origin && /^https?:\/\/[^/?#@]+$/i.test(origin)) {
@@ -55,9 +64,12 @@ async function body(req: IncomingMessage) {
   catch { throw new RequestError(400, 'Invalid JSON body'); }
 }
 
-export function createApp(options: { runsDir?: string; webDir?: string } = {}) {
+export function createApp(options: { runsDir?: string; webDir?: string; host?: string } = {}) {
   const store = new RunStore(options.runsDir ?? resolve('runs'));
   const web = resolve(options.webDir ?? 'web/dist');
+  const host = options.host;
+  const hostname = host && hostnameFromAuthority(host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host);
+  const configuredHostname = hostname && hostname !== '0.0.0.0' && hostname !== '[::]' ? hostname : undefined;
   let active = false;
 
   return createServer(async (req, res) => {
@@ -67,7 +79,7 @@ export function createApp(options: { runsDir?: string; webDir?: string } = {}) {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = decodeURIComponent(url.pathname);
-      if (path.startsWith('/api/')) validateApiRequest(req);
+      if (path.startsWith('/api/')) validateApiRequest(req, configuredHostname);
       if (req.method === 'GET' && path === '/api/runs') return json(res, 200, await store.list());
       if (req.method === 'GET' && path === '/api/tasks') {
         return json(res, 200, suite.map(({ id, title, description }) => ({ id, title, description })));

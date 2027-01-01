@@ -52,7 +52,7 @@ async function main(command: string | undefined, args: string[]) {
       const port = Number(values.port);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
       const host = process.env.HOST ?? '127.0.0.1';
-      const app = createApp();
+      const app = createApp({ host });
       app.on('error', error => { console.error(error.message); process.exitCode = 1; });
       app.listen(port, host, () => console.log('AgentBench Replay listening on http://' + host + ':' + port));
       break;

@@ -8,7 +8,7 @@ import { createApp } from '../src/server/index.js';
 
 test('HTTP API lists tasks, runs and compares real traces, and handles empty and invalid requests', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'agentbench-api-test-'));
-  const app = createApp({ runsDir: join(folder, 'runs'), webDir: folder });
+  const app = createApp({ runsDir: join(folder, 'runs'), webDir: folder, host: '192.168.1.40' });
   await writeFile(join(folder, 'index.html'), '<title>Replay</title>');
   await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
@@ -31,6 +31,8 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   });
 
   assert.deepEqual(await (await get('/api/runs')).json(), []);
+  assert.equal(await withHeaders({ Host: '192.168.1.40:4173', Origin: 'http://192.168.1.40:4173' }), 200);
+  assert.equal(await withHeaders({ Host: '192.168.1.41:4173' }), 403);
   assert.equal(await withHeaders({ Host: 'foreign.example.test' }), 403);
   assert.equal(await withHeaders({ Host: 'replay.preview.devinapps.com', Origin: 'https://replay.preview.devinapps.com' }), 200);
   assert.equal(await withHeaders({ Host: 'replay.preview.devinapps.com.example.test' }), 403);
