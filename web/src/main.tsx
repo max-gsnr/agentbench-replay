@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
+import { rerunConfig } from './rerun';
 import './styles.css';
 
 const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
@@ -92,6 +93,7 @@ function App() {
   const right = active?.right.tasks.find(item => item.taskId === task?.taskId);
   const max = Math.max(left?.turns.length ?? 0, right?.turns.length ?? 0);
   const selectedB = runs.find(run => run.id === b);
+  const config = rerunConfig(selectedB?.config.id, loaded && !loadError && !a && !b && !runs.length);
 
   useEffect(() => {
     if (!playing || view !== 'trace' || step >= max) return;
@@ -125,20 +127,19 @@ function App() {
   };
 
   async function rerun() {
-    if (running) return;
+    if (running || !config) return;
     setRunError('');
     setNotice('');
     setRunning(true);
     try {
-      const config = selectedB?.config.id === 'baseline-grep-v1' ? 'baseline-grep-v1' : 'ast-lsp-v2';
       const run = await api<EvalRun>('runs/trigger', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config }),
       });
       const list = await api<RunSummary[]>('runs');
       setRuns(list);
-      if (!a) setA(run.id);
-      setB(run.id);
-      setNotice('Run B updated · ' + run.tasks.filter(item => item.passed).length + '/' + run.tasks.length + ' passed');
+      setA(current => current || run.id);
+      setB(current => current === b ? run.id : current);
+      setNotice('Re-run recorded · ' + run.tasks.filter(item => item.passed).length + '/' + run.tasks.length + ' passed');
     } catch (error) {
       setRunError((error as Error).message);
     } finally {
@@ -170,7 +171,10 @@ function App() {
           <RunPicker side="A" value={a} runs={runs} choose={choose} />
           <span className="versus" aria-hidden="true">VS</span>
           <RunPicker side="B" value={b} runs={runs} choose={choose} />
-          <button className="primary" type="button" disabled={running} onClick={rerun}><span aria-hidden="true">⟳</span> {running ? 'Running suite…' : 'Live Re-run'}</button>
+          <button className="primary" type="button" disabled={running || !config} onClick={rerun}
+            title={selectedB && !config ? 'Only local scripted configurations can be re-run in the web UI' : undefined}>
+            <span aria-hidden="true">⟳</span> {running ? 'Running suite…' : selectedB && !config ? 'CLI Re-run Only' : 'Live Re-run'}
+          </button>
         </section>
         {runError && <p className="banner error" role="alert">{runError}</p>}
         {notice && <p className="banner" role="status">{notice}</p>}
