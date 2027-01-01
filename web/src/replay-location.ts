@@ -27,3 +27,8 @@ export function replaySearch(search: string, location: ReplayLocation) {
   }
   return '?' + params.toString();
 }
+
+export function replayNavigationSearch(search: string, location: ReplayLocation) {
+  const current = readReplayLocation(search);
+  if (current.view !== location.view || current.task !== location.task) return replaySearch(search, location);
+}

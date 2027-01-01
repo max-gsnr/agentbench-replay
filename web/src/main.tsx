@@ -1,10 +1,11 @@
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
-import { readReplayLocation, replaySearch } from './replay-location';
+import { readReplayLocation, replayNavigationSearch, replaySearch, type ReplayLocation } from './replay-location';
+import { runOptionLabel } from './run-label';
 import './styles.css';
 
 const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
@@ -137,13 +138,35 @@ function App() {
   const config = rerunConfig(selected?.config.id, loaded && !refreshError && !a && !b && !runs.length);
   const linkedTask = diff ? task?.taskId ?? '' : taskId;
   const linkedTurn = diff ? step : stepIndex;
+  const replayView = view === 'trace' ? 'diff' : 'overview';
+
+  const restoreLocation = useCallback((location: ReplayLocation) => {
+    const nextView = location.view === 'diff' ? 'trace' : 'suite';
+    if (nextView !== view) {
+      viewVersion.current++;
+      setNotice('');
+      setRunError('');
+    }
+    setA(location.runA);
+    setB(location.runB);
+    setView(nextView);
+    setTaskId(location.task);
+    setStep(location.turn);
+    setPlaying(false);
+  }, [view]);
+
+  useEffect(() => {
+    const onPopState = () => restoreLocation(readReplayLocation(window.location.search));
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [restoreLocation]);
 
   useEffect(() => {
     const { pathname, search, hash } = window.location;
-    const next = replaySearch(search, { runA: a, runB: b, view: view === 'trace' ? 'diff' : 'overview',
+    const next = replaySearch(search, { runA: a, runB: b, view: replayView,
       task: linkedTask, turn: linkedTurn });
     if (next !== search) window.history.replaceState(window.history.state, '', pathname + next + hash);
-  }, [a, b, view, linkedTask, linkedTurn]);
+  }, [a, b, replayView, linkedTask, linkedTurn]);
 
   useEffect(() => {
     if (max) setStep(current => Math.min(current, max));
@@ -175,19 +198,16 @@ function App() {
   }, [view, max]);
 
   const seek = (next: number) => { setStep(next); setPlaying(false); };
-  const switchView = (next: typeof view) => {
-    if (next === view) return;
-    viewVersion.current++;
-    setView(next);
-    setPlaying(false);
-    setNotice('');
-    setRunError('');
+  const navigate = (view: ReplayLocation['view'], task: string, turn: number) => {
+    const location = { runA: a, runB: b, view, task, turn };
+    const { pathname, search, hash } = window.location;
+    const next = replayNavigationSearch(search, location);
+    if (!next) return;
+    window.history.pushState(null, '', pathname + next + hash);
+    restoreLocation(location);
   };
-  const openTask = (id: string) => {
-    setTaskId(id);
-    seek(1);
-    switchView('trace');
-  };
+  const switchView = (next: typeof view) => navigate(next === 'trace' ? 'diff' : 'overview', linkedTask, linkedTurn);
+  const openTask = (id: string) => navigate('diff', id, 1);
 
   async function rerun() {
     if (running || !config) return;
@@ -330,7 +350,7 @@ function RunPicker({ side, runs, value, choose }: { side: 'A' | 'B'; runs: RunSu
       {provider && <span className="provider-badge">{provider}</span>}</span>
       <select aria-label={'Run ' + side} title={current?.id} value={value} disabled={!runs.length} onChange={event => choose(side, event.target.value)}>
         {!runs.length && <option value="">No recordings</option>}
-        {runs.map(run => <option key={run.id} value={run.id}>{run.id === run.config.id ? 'Demo' : run.id.startsWith(run.config.id + '-') ? run.id.slice(run.config.id.length + 1) : run.id} · {run.passedCount}/{run.taskCount} · {run.config.label}</option>)}
+        {runs.map(run => <option key={run.id} value={run.id}>{runOptionLabel(run)}</option>)}
       </select>
     </span>
   </label>;

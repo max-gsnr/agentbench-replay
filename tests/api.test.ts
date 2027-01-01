@@ -40,6 +40,7 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   assert.equal(await withHeaders({ Origin: 'null' }), 403);
   assert.equal((await (await get('/api/tasks')).json()).length, 8);
   assert.equal(await (await get('/')).text(), '<title>Replay</title>');
+  assert.equal((await get('/favicon.ico')).status, 204);
   assert.equal((await get('/unknown.html')).status, 404);
   assert.equal((await get('/api/diff?a=missing')).status, 400);
   assert.equal((await get('/api/runs/missing')).status, 404);

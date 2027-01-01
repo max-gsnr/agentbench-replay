@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { configs } from '../src/harness/runner.js';
 import { providerLabel } from '../web/src/provider.js';
-import { readReplayLocation, replaySearch } from '../web/src/replay-location.js';
+import { readReplayLocation, replayNavigationSearch, replaySearch } from '../web/src/replay-location.js';
+import { runOptionLabel } from '../web/src/run-label.js';
 
 test('replay URLs round-trip both runs, the view, task and one-based turn', () => {
   const state = { runA: 'user-run', runB: 'another-run', view: 'diff', task: 'json-patch-rfc6902', turn: 4 } as const;
@@ -28,4 +29,25 @@ test('provider labels distinguish local fixtures from live and support legacy re
   assert.equal(providerLabel(configs['openai-compatible']), 'Live LLM');
   assert.equal(providerLabel({ ...configs['openai-compatible'], provider: undefined }), 'Live LLM');
   assert.equal(providerLabel(undefined), undefined);
+});
+
+test('only view or task navigation produces a new replay history URL', () => {
+  const state = readReplayLocation('?flag=keep&runA=a&runB=b&view=diff&task=lru-ttl-cache&turn=4');
+  const search = replaySearch('?flag=keep', state);
+  assert.equal(replayNavigationSearch(search, { ...state, turn: 6 }), undefined);
+  assert.equal(replayNavigationSearch(search, { ...state, runB: 'new-run' }), undefined);
+  assert.equal(replayNavigationSearch('', readReplayLocation('')), undefined);
+  for (const next of [{ ...state, view: 'overview' as const }, { ...state, task: 'cron-next-run', turn: 1 }]) {
+    const navigation = replayNavigationSearch(search, next)!;
+    assert.deepEqual(readReplayLocation(navigation), next);
+    assert.equal(new URLSearchParams(navigation).get('flag'), 'keep');
+  }
+});
+
+test('run labels prioritize the agent and score and shorten generated ids', () => {
+  const config = configs['ast-lsp-v2'];
+  const run = { config, createdAt: '', passedCount: 7, taskCount: 8 };
+  assert.equal(runOptionLabel({ ...run, id: config.id + '-a1b2c3d4-abcd-abcd-abcd-abcdef012345' }), 'AST + Diagnostics · 7/8 · a1b2c3');
+  assert.equal(runOptionLabel({ ...run, id: config.id }), 'AST + Diagnostics · 7/8 · Demo');
+  assert.equal(runOptionLabel({ ...run, id: 'comparison-2', passedCount: 0, taskCount: 0 }), 'AST + Diagnostics · 0/0 · comparison-2');
 });
