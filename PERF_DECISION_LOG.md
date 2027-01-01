@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 9 for the latest measurements and Rounds 1–8 for earlier audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 10 for the latest measurements and Rounds 1–9 for earlier audit results.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -606,8 +606,8 @@ The Round 8 contract above covers returned data with no **detected** incompleten
 |---|---|---|
 | Fail closed for null prototypes; probe known hidden brands | Erasing the prototype of a URL, Locale, or URLSearchParams let its intrinsic payload escape an own-property walk. Null-prototype objects are now unverified; captured intrinsic getters also detect the three brands under Object.prototype. Ordinary supported objects still compare their recorded fields. | Genuine null-prototype records now lose verified equality. There is no exhaustive JavaScript plain-record brand predicate: unrecognized objects reparented to Object.prototype can still hide intrinsic state. Add intrinsic probes as needed, or require trusted construction provenance before treating a value as a plain record. |
 | Validate recording completeness and context where compared | Missing results or uncertainty arrays, empty canonical or syntax segments, and malformed snippets previously certified equality or threw. Require recorded evidence; sparse/non-string records are invalid. Validate snippets before comparing or rendering them. Reviewer CLI and HTTP comparisons reported `unverified` for omitted results; malformed context returned HTTP 200 and `unverified`. | Older recordings can load but may not verify; rerun to generate the metadata. The inspector skips malformed entries and shows the uncertainty reason. These are structural checks, not protection against arbitrary edits to a valid-looking recording; a versioned schema and explicit provenance could strengthen future import validation. |
-| Authenticate generated assertion trailers using the captured prototypes | The three turn-5 baseline failures could not authenticate their operand shapes. Check captured prototypes and descriptors and require exact reconstruction of the generated message before removing it. | Re-inspection is bounded and only allowed on supported safe operands. If the trailer is authored, mutated, or cannot be reproduced, retain its text and return `unverified`. In particular, authored nested-error assertion drift is still unverified. |
-| Validate syntax diagnostic bytes before assigning uncertainty | The decoded replacement character could be authored UTF-8 or the result of invalid output bytes. Streaming validation per pipe distinguishes these without dropping the decoded display. | Separate decoder work adds cost on the subprocess path; keep streaming and retain the existing output cap. A successful syntax check whose output never carried an invalid source byte can still be equal: this does not certify source-file byte equality. |
+| Authenticate generated assertion trailers using the captured prototypes | The three turn-5 baseline failures could not authenticate their operand shapes. The branches that normalize regenerated text or check a diff-shaped trailer use bounded prototype and descriptor checks and exact Node message reconstruction. | When the check does not authenticate the text, keep the original as received and mark comparison `unverified`. This is not a rule for every edited message: text compared directly can instead be `different`, as in the strict primitive suffix control. Exact reconstruction also cannot distinguish a manually reconstructed byte-identical message. Authored nested-error assertion drift remains unverified. |
+| Validate emitted syntax diagnostic bytes | Streaming validation per pipe distinguishes valid emitted UTF-8 containing U+FFFD from malformed bytes on the pipe without dropping the decoded display. | This does not detect source bytes that Node replaced before encoding a quoted diagnostic line. Round 10 validates the source separately. A successful diagnostic that returns no source excerpt does not certify source-file byte equality. |
 | Keep indexed comparison; do not ship batching | The reviewer’s validated JSON serialization control took 13.335 vs 8.954 µs/diff indexed (1.486×, 25/25 indexed wins). Local rerun against audited main: 15.133 vs 10.398 µs/diff (25/25 indexed wins). Batching up to 32 worker messages gave the reviewer 1.00723× serial (15/25) and 0.95935× concurrent (8/25); local replication gave 1.02214× (14/25) and 0.96940× (9/25), respectively. | The comparison-only gain is not suite speed. Batching can also lose unflushed records on timeout; keep the current protocol. If revisited, require failure-path parity and consistent improvement across both schedules and orders. |
 | Keep performance results tied to their workload and host | PR #12 speed did not consistently return. Report separate paired and standalone ranges instead of inferring speed across hosts or protocols. | Worker, VM and other timings overlap and do not isolate a cause. Profile phases inside the worker and measure individual changes with matching outputs and repeated alternating orders; avoid caching across fixture execution without proven invalidation. |
 
@@ -652,6 +652,66 @@ Single `npm run bench` invocation, same local machine and Node version; medians 
 | HTTP empty favicon round trip | 0.170257 (0.133245–0.209727) |
 
 Checks: 62 passed on Node 24.24.0 and Node 22.12.0; typecheck, build and benchmark completed. Reviewer backend checks reproduced exact bundled native/fast trace parity excluding latency and run identity/date. Stock Node still timed out in the getter, proxy and revoked-proxy controls before reporting (124; ordinary Error control exited 1). The comparison UI was not visually verified.
+
+## Independent audit — Round 10 (`e84ab46`)
+
+| Decision and goal | Problem and reason | Possible new problem and mitigation |
+|---|---|---|
+| Check raw syntax input independently of the pipes | Native Node decodes the file before printing excerpts: different malformed byte sequences can become identical, valid UTF-8 stderr. Validate the bytes before either syntax route, even if Node eventually succeeds. Literal U+FFFD stays valid, and the per-pipe check independently covers malformed emitted bytes. | One extra read on the native route; the fast route already reads the file. Keep native diagnostics when the read fails, but mark the turn unverified. This is not a source digest or an atomic snapshot against a concurrent writer; use an immutable input snapshot if that guarantee is needed. |
+| Distinguish invalid turns from genuine empty recordings | Check the array and element shapes before comparing, validate nested capture data, and require recorded evidence when a successful retrieval reported a match or a successful edit reported a patch. The CLI and HTTP use the same comparator; the inspector skips invalid slots. | Partial/legacy recordings may require a rerun to verify. This is not authentication: a well-formed edited payload and a genuinely empty turn array cannot be distinguished from genuine captures by shape alone. Versioned recording manifests could make omission detectable. |
+| Reject detectable hidden brands before projecting records | Reparenting removes the ordinary prototype signal. Use native predicates, a clone check limited to keyless records, and captured receiver probes including available Intl `resolvedOptions` methods, abort objects and Headers. Fail closed for null prototypes and unsupported detected brands; the tested plain-object controls remain equal. | Receiver probes are runtime-dependent and finite. An exotic object with an unknown hidden slot that is indistinguishable from a plain record can still pass; native predicates and cloning are not an exhaustive brand oracle. A stronger contract would need trusted construction provenance or would have to make ambiguous records unverified. Do not clone objects with authored own fields/getters just to guess their brand. |
+| Avoid loading the Headers implementation at startup in audited workers | An eager capture of Node's lazy Headers implementation adds work even when a worker never projects an object that needs it. Capture eagerly before untrusted native/direct-worker fixtures, but defer it in the VM reporter and workers that run checked-in, audited inputs. | A lazy probe would be unsafe if fixtures could replace the global before capture. Keep untrusted execution on the eager path and preserve the exact source/test gate for the audited worker. Gains from this change are not isolated by the paired runs. |
+| Keep the safety checks; do not ship the two comparison prototypes | On the audited base, the reviewer's context-reuse and single-pass canonical patches measured 0.99069× (0/25) and 1.00328× (18/25), respectively. Local repeat: 0.98595× (10/25) and 1.00892× (13/25). Neither shows a material, consistent gain, and these are comparison-loop measurements, not suite execution. | Structural validation adds comparisons; the standalone diff median below is not a same-run A/B for that cost. Try bounded, memoized validation only for immutable loaded recordings and measure cold and warm comparisons separately. Never cache the validity of mutable recordings. |
+
+The audit's assertion-text correction is in the Round 9 decision above: exact reconstruction is used for the regeneration or diff-shaped trailer branches, not for every message. Text kept verbatim can compare `different` rather than `unverified`. The byte validator authenticates neither source identity nor authorship.
+
+### Paired evaluation
+
+The independent reviewer measured PR #17 vs PR #12 at **0.92862× / 0.89946×** (serial/concurrent, default affinity) and **0.95467× / 0.89784×** (four CPUs), and PR #17 vs PR #16 at **0.98813× / 0.96662×** (four CPUs). These are the reviewer's direct measurements, not ratios of the local standalone runs.
+
+Local Round 10 used the supplied `swapped.mts` with one warm-up and 25 alternating pairs per cohort on `devin-box`, CPUs 0–3, Node 24.24.0. References were scratch snapshots of PR #12 (`1c0db0a`), PR #16 (`633b76b`), and the audited PR #17 (`e84ab46`), with shared installed dependencies. Task outcomes, tools, exit codes, test status and patches matched across references; the PR #17 comparison additionally checked exact non-latency task/turn data. Speed is the median of the per-pair reference/candidate wall-time ratios. Other local checks overlapped the paired command, and ranges were wide; this cohort is not an isolated estimate of the patch's cost.
+
+| Reference / schedule | Round 10 median (min–max), ms | Reference median (min–max), ms | Paired speed; wins | Round 10 first / reference first |
+|---|---:|---:|---:|---:|
+| PR #12 / serial | 298.673082 (125.302396–645.440655) | 242.993318 (98.860756–553.799638) | 0.80843×; 5/25 | 0.76694× / 0.83523× |
+| PR #12 / concurrent | 216.385931 (96.156436–565.165468) | 183.424738 (78.180605–420.223927) | 0.84705×; 6/25 | 0.84705× / 0.84864× |
+| PR #16 / serial | 282.333129 (118.879608–815.256391) | 274.197150 (89.448136–1197.909250) | 0.95747×; 7/25 | 0.95788× / 0.91292× |
+| PR #16 / concurrent | 226.058367 (99.389770–519.971081) | 205.293670 (86.728309–530.240690) | 0.89064×; 4/25 | 0.83479× / 0.89236× |
+| PR #17 / serial | 261.500875 (125.192431–757.405233) | 223.279118 (119.646473–816.710417) | 0.90389×; 8/25 | 0.90389× / 0.90256× |
+| PR #17 / concurrent | 220.077113 (103.595245–512.181942) | 183.524233 (92.016504–408.472128) | 0.87080×; 6/25 | 0.83498× / 0.88220× |
+
+Performance recovery was not demonstrated. The reviewed PR #17 measurements do not establish why PR #16 was faster: the grouped measurements overlap and changed with order. In the local Round 10 pairs against PR #17, summed worker-turn time rose by a paired median of 29 ms serial and 61 ms concurrent; the corresponding native-DAG groups rose 1 ms and 2 ms. Neither is a worker CPU measurement or a decomposition of wall time. Storage/diff validation is not invoked by the timed suite runner. Profile startup and projection inside workers separately and use isolated alternating pairs of one change at a time before attributing the gap. None of the observed costs justifies removing the checks that prevent lossy diagnostics, missing recordings, and detected opaque state from being certified equal.
+
+### Final standalone benchmark — Round 10
+
+One `npm run bench` on Node 24.24.0 with four CPUs, after the paired workload. Medians and observed ranges in milliseconds; comparisons with the reviewer's different host or affinity are not paired. The reviewer found that 13 of 22 published Round 9 ranges overlapped both of their runs.
+
+| Operation | Median (min–max), ms |
+|---|---:|
+| eval both suites | 155.511200 (117.774278–178.224165) |
+| eval concurrent scripted pair | 99.596593 (93.636906–104.965949) |
+| diffRuns | 0.013253 (0.011592–0.018797) |
+| store list | 0.085104 (0.078012–0.094238) |
+| store get | 0.026424 (0.024680–0.070159) |
+| HTTP runs | 0.815907 (0.688950–1.408757) |
+| HTTP diff | 0.899812 (0.491406–1.504371) |
+| HTTP run | 0.720623 (0.541744–1.657099) |
+| HTTP static | 0.396984 (0.314539–0.604764) |
+| isolated AST lookup | 0.238470 (0.197877–0.382231) |
+| scripted starter syntax check | 0.093654 (0.090856–0.113821) |
+| scripted starter fixture test | 2.441867 (1.902531–4.363143) |
+| scripted syntax check | 0.093875 (0.088667–0.101248) |
+| scripted fixture test | 2.141493 (1.518175–2.778376) |
+| scripted syntax check (native reference) | 42.846646 (36.212234–81.535489) |
+| scripted fixture test (native reference) | 99.362494 (74.970245–151.935811) |
+| workspace create + close | 0.721626 (0.594749–1.776317) |
+| host-realm fixture test | 45.021874 (40.680674–71.863346) |
+| host-realm fixture test (native reference) | 345.030314 (282.833778–508.196927) |
+| fixture translation + V8 compilation | 0.004616 (0.003769–0.013196) |
+| patch generation | 0.022602 (0.015260–0.078029) |
+| HTTP empty favicon round trip | 0.293888 (0.211924–0.472726) |
+
+Checks: 63 passed on Node 24.24.0 and Node 22.12.0. Typecheck, build and benchmark exited zero. The direct/CLI/HTTP tool-coverage matrix returned `unverified` for the malformed turns and partial payloads, with CLI exit 0 and HTTP 200. Both fresh suites had 8/8 equal self-comparisons, with unchanged pass outcomes (5/8 baseline and 7/8 AST/LSP). The inspector was not visually verified.
 
 ## Per-hot-spot closure (historical Iteration 4)
 

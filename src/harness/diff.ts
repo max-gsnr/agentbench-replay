@@ -10,7 +10,7 @@ function accumulate(total: Metrics, task: TaskTrace) {
   total.avgTokens += task.tokens;
   total.totalCost += task.cost;
   total.avgLatency += task.latencyMs;
-  total.avgTurns += task.turns.length;
+  total.avgTurns += recordedTurns(task)?.length ?? 0;
 }
 
 function average(total: Metrics, size: number) {
@@ -58,6 +58,29 @@ function validContext(value: unknown): value is TraceTurn['context'] {
   return true;
 }
 
+const toolNames = new Set(['list_files', 'read_file', 'grep_search', 'ast_chunk_search', 'lsp_diagnostics', 'apply_edit', 'run_tests']);
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function recordedTurns(task: TaskTrace | undefined): unknown[] | undefined {
+  return Array.isArray(task?.turns) ? task.turns : undefined;
+}
+
+export function validTurn(value: unknown): value is TraceTurn {
+  if (!record(value) || !record(value.tool) || typeof value.tool.name !== 'string' ||
+      !toolNames.has(value.tool.name) || !record(value.tool.args) ||
+      Object.values(value.tool.args).some(arg => typeof arg !== 'string')) return false;
+  return Number.isInteger(value.step) && Number(value.step) > 0 &&
+    typeof value.thought === 'string' && typeof value.output === 'string' &&
+    Number.isInteger(value.exitCode) && Number(value.exitCode) >= 0 &&
+    Number.isFinite(value.tokens) && Number.isFinite(value.cost) && Number.isFinite(value.latencyMs) &&
+    (value.diff === undefined || typeof value.diff === 'string') &&
+    (value.testStatus === undefined || value.testStatus === 'passed' || value.testStatus === 'failed') &&
+    (value.testOutput === undefined || record(value.testOutput));
+}
+
 function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   const a = left.testOutput;
   const b = right.testOutput;
@@ -89,10 +112,21 @@ function sameTurn(left: TraceTurn, right: TraceTurn) {
     left.output === right.output && sameOptionalStrings(left.outputSegments, right.outputSegments);
 }
 
-export function turnUnverifiedReasons(turn: TraceTurn): string[] {
+export function turnUnverifiedReasons(turn: unknown): string[] {
+  return validTurn(turn) ? captureUnverifiedReasons(turn) : ['missing or invalid recorded turn'];
+}
+
+function captureUnverifiedReasons(turn: TraceTurn): string[] {
   const result = validStrings(turn.unverifiedReasons) ? [...turn.unverifiedReasons] :
     turn.unverifiedReasons === undefined ? [] : ['invalid tool completeness metadata'];
   if (!validContext(turn.context)) result.push('missing or invalid retrieved context');
+  else if (turn.exitCode === 0 && !turn.context.length &&
+      (turn.tool.name === 'read_file' ||
+       turn.tool.name === 'grep_search' && turn.output !== 'No matches' ||
+       turn.tool.name === 'ast_chunk_search' && turn.output !== 'No matching declarations')) {
+    result.push('retrieved context is missing from a successful retrieval');
+  }
+  if (turn.tool.name === 'apply_edit' && turn.exitCode === 0 && !turn.diff) result.push('missing edit patch');
   if (turn.tool.name === 'lsp_diagnostics' && turn.exitCode !== 0 &&
       (!validStrings(turn.outputSegments) || !turn.outputSegments.length) && !result.length) {
     result.push('syntax diagnostic lacks complete capture metadata');
@@ -104,29 +138,40 @@ export function turnUnverifiedReasons(turn: TraceTurn): string[] {
     }
     if (typeof output?.results !== 'string' || !output.results.trim()) result.push('missing or invalid retained test results');
     if (typeof output?.report !== 'string' || typeof output.stdout !== 'string' ||
-        typeof output.stderr !== 'string' || typeof output.incomplete !== 'string') result.push('invalid test output capture');
+        typeof output.stderr !== 'string' || typeof output.incomplete !== 'string' ||
+        output.authored !== undefined && typeof output.authored !== 'string' ||
+        output.stdoutBytes !== undefined && typeof output.stdoutBytes !== 'string' ||
+        output.stderrBytes !== undefined && typeof output.stderrBytes !== 'string') result.push('invalid test output capture');
     if (validStrings(output?.unverified)) result.push(...output.unverified);
     else result.push('missing or invalid test completeness metadata');
     if ((output?.incomplete || output?.authored || output?.stdoutBytes || output?.stderrBytes) && !result.length) {
       result.push('test capture includes incomplete or unauthenticated data');
     }
     if (output?.stderrSegments !== undefined && !validStrings(output.stderrSegments)) result.push('invalid stderr segments');
-  }
+  } else if (turn.testOutput !== undefined) result.push('unexpected test output capture');
   if (turn.outputSegments !== undefined && (!validStrings(turn.outputSegments) || !turn.outputSegments.length)) {
     result.push('invalid output segments');
   }
   return result;
 }
 
-function compareTurns(a: TraceTurn[], b: TraceTurn[]) {
+function compareTurns(leftTurns: unknown[] | undefined, rightTurns: unknown[] | undefined) {
   let firstDivergence: number | null = null;
-  let firstUnverified: number | null = null;
+  let firstUnverified: number | null = leftTurns && rightTurns ? null : 1;
+  const a = leftTurns ?? [], b = rightTurns ?? [];
   for (let index = 0; index < Math.max(a.length, b.length); index++) {
     const left = a[index];
     const right = b[index];
-    if (!left || !right || !sameTurn(left, right)) firstDivergence ??= index + 1;
-    if (firstUnverified === null && (left && turnUnverifiedReasons(left).length || right && turnUnverifiedReasons(right).length)) {
+    const leftValid = validTurn(left), rightValid = validTurn(right);
+    if ((!leftValid && index < a.length) || (!rightValid && index < b.length)) {
       firstUnverified ??= index + 1;
+      continue;
+    }
+    if (leftValid && rightValid ? !sameTurn(left, right) :
+      !!leftTurns && !!rightTurns) firstDivergence ??= index + 1;
+    if (firstUnverified === null &&
+        (leftValid && captureUnverifiedReasons(left).length || rightValid && left !== right && captureUnverifiedReasons(right).length)) {
+      firstUnverified = index + 1;
     }
   }
   const comparison: Comparison = firstUnverified !== null ? 'unverified' : firstDivergence !== null ? 'different' : 'equal';
@@ -134,22 +179,23 @@ function compareTurns(a: TraceTurn[], b: TraceTurn[]) {
 }
 
 export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
-  const byTask = new Map(b.tasks.map(task => [task.taskId, task]));
+  const byTask = new Map(b.tasks.filter(task => typeof task?.taskId === 'string').map(task => [task.taskId, task]));
   const left = sum();
   const right = sum();
   const tasks: RunDiff['tasks'] = [];
   for (const task of a.tasks) {
-    const compare = byTask.get(task.taskId);
+    const compare = byTask.get(task?.taskId);
     if (!compare) continue;
     accumulate(left, task);
     accumulate(right, compare);
     const outcome: Outcome = task.passed
       ? (compare.passed ? 'both_passed' : 'regressed')
       : (compare.passed ? 'improved' : 'both_failed');
+    const aTurns = recordedTurns(task), bTurns = recordedTurns(compare);
     tasks.push({
-      taskId: task.taskId, title: task.title, outcome, ...compareTurns(task.turns, compare.turns),
+      taskId: task.taskId, title: task.title, outcome, ...compareTurns(aTurns, bTurns),
       delta: { tokens: compare.tokens - task.tokens, cost: compare.cost - task.cost,
-        latencyMs: compare.latencyMs - task.latencyMs, turns: compare.turns.length - task.turns.length },
+        latencyMs: compare.latencyMs - task.latencyMs, turns: (bTurns?.length ?? 0) - (aTurns?.length ?? 0) },
     });
   }
   average(left, tasks.length || 1);

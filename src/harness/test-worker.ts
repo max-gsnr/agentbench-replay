@@ -6,7 +6,8 @@ const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSourc
   import { once } from 'node:events';
   import { dirname } from 'node:path';
   import { run } from 'node:test';
-  import { parentPort, receiveMessageOnPort } from 'node:worker_threads';
+  import { parentPort, receiveMessageOnPort, workerData } from 'node:worker_threads';
+  if (!workerData) captureHeadersProbe();
   const [{ file, parser }] = await once(parentPort, 'message');
   if (parser) {
     const { port, signal } = parser;
@@ -29,18 +30,20 @@ const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSourc
 `));
 
 export class TestWorker {
-  private readonly worker = new Worker(entry, {
-    execArgv: [],
-    env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-    stdout: true,
-    stderr: true,
-  });
+  private readonly worker: Worker;
   private readonly exited: Promise<number>;
   private readonly ready: Promise<void>;
   private done = false;
   private error = '';
 
-  constructor() {
+  constructor(certifiedFixture = false) {
+    this.worker = new Worker(entry, {
+      workerData: certifiedFixture,
+      execArgv: [],
+      env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
+      stdout: true,
+      stderr: true,
+    });
     this.worker.on('error', error => { this.error = error.message; });
     this.exited = new Promise(resolve => this.worker.once('exit', code => {
       this.done = true;

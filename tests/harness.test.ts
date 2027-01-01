@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runFixture } from '../src/harness/fixture-vm.js';
 import { diffRuns } from '../src/harness/diff.js';
@@ -866,6 +868,20 @@ test('prototype-erased built-ins do not certify equality of hidden payloads', as
   }
   const plain = 'throw Error("outer", {cause: Object.assign(Object.create(null), {leaf: 1})});';
   assert.equal((await compareNativeFailures(plain, plain)).comparison.comparison, 'unverified');
+  for (const construct of [
+    'new Intl.DateTimeFormat(n ? "en-US" : "en-GB")',
+    'new Intl.NumberFormat("en", {minimumFractionDigits: n})',
+    'new Intl.Collator("en", {numeric: Boolean(n)})',
+    'new Headers({x: String(n)})',
+    '(() => { const c = new AbortController(); if (n) c.abort(); return c; })()',
+  ]) for (const ownField of ['', 'value.field = 1;']) {
+    const body = (n: number) => `const n = ${n}; const value = ${construct};
+      ${ownField} Object.setPrototypeOf(value, Object.prototype);
+      throw Error('outer', {cause: value});`;
+    assert.equal((await compareNativeFailures(body(0), body(1))).comparison.comparison, 'unverified', construct);
+  }
+  const ordinary = 'throw Error("outer", {cause: {field: 1}});';
+  assert.equal((await compareNativeFailures(ordinary, ordinary)).comparison.comparison, 'equal');
 });
 
 test('partial test recordings and malformed retrieved context cannot verify equality', async () => {
@@ -900,7 +916,43 @@ test('syntax diagnostics distinguish invalid UTF-8 from a literal replacement ch
     };
     assert.equal(compare(turn), 'equal');
     assert.equal(compare({ ...turn, outputSegments: [] }), 'unverified');
+    const file = join((workspace as unknown as { cwd: string }).cwd, 'main.mjs');
+    for (const bytes of [[0x80], [0x81], [0xe2, 0x82]]) {
+      await writeFile(file, Buffer.concat([Buffer.from("let = '"), Buffer.from(bytes), Buffer.from("' #")]));
+      const bad = await workspace.run('lsp_diagnostics', {});
+      assert.equal(bad.exitCode, 1);
+      assert.equal(bad.output, result.output);
+      assert.deepEqual(bad.unverifiedReasons, ['fixture source contains undecodable bytes: main.mjs']);
+      assert.equal(compare({ ...turn, ...bad }), 'unverified');
+    }
+    await writeFile(file, Buffer.concat([Buffer.from('// '), Buffer.from([0x80])]));
+    const decoded = await workspace.run('lsp_diagnostics', {});
+    assert.equal(decoded.exitCode, 0);
+    assert.equal(compare({ ...turn, ...decoded }), 'unverified');
   } finally { await workspace.close(); }
+});
+
+test('malformed turn slots and missing tool fields do not certify replay equality', async () => {
+  const run = await runEval('baseline-grep-v1', { taskIds: ['lru-ttl-cache'] });
+  const task = run.tasks[0], read = task.turns.find(turn => turn.tool.name === 'read_file')!;
+  const wrap = (turns: unknown) => ({ ...run, tasks: [{ ...task, turns: turns as typeof task.turns }] });
+  const valid = wrap([read]);
+  assert.equal(diffRuns(valid, valid).tasks[0].comparison, 'equal');
+  const empty = wrap([]);
+  assert.equal(diffRuns(empty, empty).tasks[0].comparison, 'equal');
+  for (const turns of [null, undefined, {}, [null], [{}], Array(1),
+    ...[{ output: undefined }, { tool: { name: 'read_file', args: [] } }, { exitCode: '0' },
+      { diff: null }, { context: [] }, { testOutput: {} }].map(patch => [{ ...read, ...patch }])]) {
+    const bad = wrap(turns);
+    for (const rhs of [bad, valid]) {
+      const result = diffRuns(bad, rhs).tasks[0];
+      assert.equal(result.comparison, 'unverified');
+      assert.equal(result.firstUnverified, 1);
+    }
+  }
+  const last = task.turns.at(-1)!;
+  const malformedCapture = wrap([{ ...last, testOutput: { ...last.testOutput!, stdoutBytes: 0 } }]);
+  assert.equal(diffRuns(malformedCapture, malformedCapture).tasks[0].comparison, 'unverified');
 });
 
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {

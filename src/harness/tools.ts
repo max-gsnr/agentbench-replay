@@ -257,7 +257,7 @@ export class Workspace {
       await mkdir(join(cwd, 'node_modules'));
       await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
       const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
-      if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker();
+      if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker(true);
       return workspace;
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
@@ -337,14 +337,14 @@ export class Workspace {
         }
         case 'lsp_diagnostics': {
           const output = 'Node syntax check: no diagnostics in main.mjs';
-          if (this.scripted && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1') {
-            const source = await read('main.mjs');
-            if (this.trustedSource(source)) {
-              try {
-                compileFixture(source, 'main.mjs');
-                return ok(output);
-              } catch { /* Let the native ESM parser report errors. */ }
-            }
+          let source: string | undefined;
+          try { source = await read('main.mjs'); }
+          catch { unverifiedReasons.push('could not validate syntax-check source bytes'); }
+          if (source !== undefined && this.useFastTests() && this.trustedSource(source)) {
+            try {
+              compileFixture(source, 'main.mjs');
+              return ok(output);
+            } catch { /* Let the native ESM parser report errors. */ }
           }
           const result = await node(['--check', 'main.mjs'], this.cwd);
           return { ...result, output: result.exitCode === 0 && !result.output ? output : result.output };
@@ -393,7 +393,7 @@ export class Workspace {
                   ]);
                   parser = parseImportSpecifiers;
                 }
-                const worker = this.worker ?? new TestWorker();
+                const worker = this.worker ?? new TestWorker(true);
                 this.worker = undefined;
                 const stdout = captureStream(), stderr = captureStream(), report = capture();
                 const records = reportRecords();

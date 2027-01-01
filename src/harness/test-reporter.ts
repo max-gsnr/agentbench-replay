@@ -24,9 +24,45 @@ const prototypes = capturePrototypes(constructors);
 const weakDeref = WeakRef.prototype.deref;
 const unregister = FinalizationRegistry.prototype.unregister;
 const unusedToken = {};
-const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, 'href').get;
-const localeBaseName = Object.getOwnPropertyDescriptor(Intl.Locale.prototype, 'baseName').get;
-const searchParamsSize = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, 'size').get;
+const intrinsicBrandProbes = [
+  [URL.prototype, 'href'], [URLSearchParams.prototype, 'size'], [Intl.Locale.prototype, 'baseName'],
+  [AbortController.prototype, 'signal'], [AbortSignal.prototype, 'aborted'],
+  ...Object.values(Object.getOwnPropertyDescriptors(Intl)).flatMap(({ value }) =>
+    value?.prototype ? [[value.prototype, 'resolvedOptions']] : []),
+].flatMap(([proto, key]) => {
+  const descriptor = Object.getOwnPropertyDescriptor(proto, key);
+  const probe = descriptor?.get ?? descriptor?.value;
+  return typeof probe === 'function' ? [Function.prototype.call.bind(probe)] : [];
+});
+let headersInspect;
+function captureHeadersProbe() {
+  headersInspect ??= Function.prototype.call.bind(Headers.prototype[inspect.custom]);
+}
+const clone = structuredClone;
+function unsupportedBrand(value, keys) {
+  if (types.isBoxedPrimitive(value) || types.isPromise(value) || types.isAnyArrayBuffer(value) ||
+      types.isArrayBufferView(value) || types.isWeakMap(value) || types.isWeakSet(value) ||
+      types.isMapIterator(value) || types.isSetIterator(value) || types.isGeneratorObject(value) ||
+      types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value) ||
+      types.isKeyObject(value) || types.isCryptoKey(value)) return true;
+  // A keyless object has no authored own getters for the native clone to execute.
+  if (!keys.length) {
+    try {
+      const copied = clone(value);
+      if (!copied || Reflect.getPrototypeOf(copied) !== Object.prototype) return true;
+    } catch { return true; }
+  }
+  for (const probe of intrinsicBrandProbes) {
+    try { probe(value); return true; } catch {}
+  }
+  try { weakDeref.call(value); return true; } catch {}
+  try { unregister.call(value, unusedToken); return true; } catch {}
+  try {
+    captureHeadersProbe();
+    headersInspect(value, -1, { depth: -1, customInspect: false, maxArrayLength: 0, maxStringLength: 0 });
+    return true;
+  } catch { return false; }
+}
 function unchangedPrototype(proto, table) {
   if (proto === null) return true;
   const original = table.get(proto);
@@ -158,19 +194,11 @@ function describeFailure(error, workspace, nesting, record, allowed) {
     const expected = allowed.get(proto)?.[2];
     const checkPrototype = () => unchangedPrototype(proto, allowed) ||
       (value === error && isError && isTestWrapper(value, proto) && unchangedPrototype(Error.prototype, allowed));
+    const own = safely(() => Reflect.ownKeys(value));
+    const keys = own === unreadable ? [] : own;
     const supported = kind ? expected === kind : isError ? !!expected && expected.endsWith('Error') ||
       (value === error && isTestWrapper(value, proto)) :
-      expected === 'Object' && !(
-        types.isBoxedPrimitive(value) || types.isPromise(value) || types.isAnyArrayBuffer(value) ||
-        types.isArrayBufferView(value) || types.isWeakMap(value) || types.isWeakSet(value) ||
-        types.isMapIterator(value) || types.isSetIterator(value) || types.isGeneratorObject(value) ||
-        types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value) ||
-        safely(() => { weakDeref.call(value); return true; }, false) ||
-        safely(() => { unregister.call(value, unusedToken); return true; }, false) ||
-        safely(() => { urlHref.call(value); return true; }, false) ||
-        safely(() => { localeBaseName.call(value); return true; }, false) ||
-        safely(() => { searchParamsSize.call(value); return true; }, false)
-      );
+      expected === 'Object' && own !== unreadable && checkPrototype() && !unsupportedBrand(value, keys);
     if (!supported || !checkPrototype()) reasons.add('unsupported object prototype or brand');
     const ctor = proto && read(proto, 'constructor');
     const label = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name')) : '';
@@ -188,8 +216,6 @@ function describeFailure(error, workspace, nesting, record, allowed) {
         entries.push(map ? [project(entry[0], depth + 1), project(entry[1], depth + 1)] : project(entry, depth + 1));
       }
     }
-    const own = safely(() => Reflect.ownKeys(value));
-    const keys = own === unreadable ? [] : own;
     if (own === unreadable) result['[Own properties]'] = marker('[Unreadable property]');
     const code = isError ? read(value, 'code') : undefined;
     let regenerate = false, visited = 0;
@@ -454,6 +480,7 @@ export const { renderTests, capturePrototypes } = new Function('tap', 'types', '
 };
 
 export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + String.raw`
+  captureHeadersProbe();
   import { writeSync } from 'node:fs';
   export default async function* (source) {
     for await (const chunk of renderTests(source, ({counts}) => {
