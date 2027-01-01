@@ -431,6 +431,57 @@ Round 5 was faster than PR #12 in **13/25** sequential and **8/25** concurrent r
 
 The standalone suite medians were higher than the separate Round 4 run. The standalone runs were not paired, so the difference cannot be attributed to the reporter. These tests do not include CLI startup, recording saves, HTTP, UI, or live providers, and do not prove global optimality.
 
+## Independent audit: Round 6 (reviewed main `8d7a35c`)
+
+| Finding | Reproduction and disposition |
+| --- | --- |
+| A malformed collection constructor name hid the entire diagnostic | `hostile.mts` reproduced four lost edits (message, name, code, user) with complete results but a fallback diagnostic. Collection labels now accept only primitive strings; a rejected name gets a local marker. Unexpected value-projection failures are also confined to that value. All four edits now diverge and the fallback is absent. The new native/direct-VM test varies four fields on each of two Errors for each of 11 shapes (88 individual record comparisons), and checks result and summary parity. |
+| Node can fail before delivering a top-level hostile throw | Stock Node 24.24.0 with test isolation disabled and no custom reporter returned `1` for a conventional Error and timed out (`124`) for a throwing message getter, proxy, and revoked proxy. The Workspace route reproduced the three 5-second timeouts without a complete report. Nested controls completed. Node 22.12.0 cancelled the accessor test and its successor rather than hanging. The harness reports a timeout as failed/incomplete; a test checks that contract and accepts a complete failure/cancellation on Node versions that deliver events. No fixture rewriting, expanded worker eligibility or less restrictive execution was introduced: the reporter cannot recover events Node never emitted. |
+| Explicit assertion text resembling a diff delimiter was dropped | `hostile.mts` found no divergence for the changed user suffix. The reporter now separates the trailing Node diff only for operators that append it and when its header and body have the expected shape, rather than splitting on the first delimiter. The edit now diverges and source/workspace/delay drift still does not. Node delivers a single combined message; arbitrary text forged to match the entire trailer is not independently authenticated. |
+| Shared traversal budget hid readable Error siblings | The reviewer matrix reproduced **51/52** edits with no runtime-only differences; the wide cause hid the user field. Scalar Error siblings are visited before recursive fields and recursive Error branches reserve part of the budget for siblings. The same matrix now detects **52/52** with no runtime-only differences. The node/depth limits remain explicit; very deep and wide unvisited leaves still compare equal. |
+| Long strings and marker/key collisions lost changes | The long suffix, proxy marker string and symbol-vs-string key each went from no divergence to divergence. Long strings retain a bounded prefix plus length and a SHA-256 fingerprint of original UTF-16 units; special values have typed diagnostic records and bracket-prefixed user keys are escaped separately from symbol keys. Distinct local symbols with the same description, proxy targets, and getter exception text are still not distinguished. |
+
+The comparison reports changes in the captured projection, not proof of full input equality. A limit or opaque-value marker means that portion was not compared. A bounded traversal does not cap the allocation in `Reflect.ownKeys` or make synchronous getters terminate. A future deeper comparison would need a separately bounded policy for safely accessible data, not inspection of proxies or an unconditional guarantee of lossless arbitrary graph equality. The projection retains the per-event last-resort catch for reporter failures outside the value walk.
+
+The supplied `projection.mts`, `edges.mts`, `hostile.mts` (including `--matrix`), `verify.mts` and `agentbench-audit-fast.mts` were rerun. Frozen nested assertions, tagged causes, typed name/diagnostic escaping, hidden fields, shared topology, bundled exact fast/native parity excluding time, and provider routing and worker containment checks held. No browser or remote provider was exercised. The reviewer's fresh-host baseline was **1345.850166 ms (1303.105620–1594.120595)**; the benchmark's historical denominator is a separate sample. The reviewer saw the constructor-lookup prototype improve sequential paired timing (**1.0373×**, **18/25**) but not concurrent (**0.9450×**, **9/25**). The kind-gated lookup is used here to avoid unnecessary reflection while rejecting bad collection labels, not claimed as a speedup.
+
+**Local rotation:** Ubuntu 22.04.5 LTS, Linux 6.8.0-1060-aws, Intel Xeon on KVM, four available CPUs, 16,367,788 KiB RAM, Node 24.24.0/npm 11.21.3. Run the supplied `rotate.mts` with revision directories `pr12` at `1c0db0a`, `main` at `8d7a35c`, and `variant` at Round 6. The script alternated six execution cases for one warmup plus 25 measured rounds and asserted exact current traces excluding elapsed time and equal outcomes and tool actions across revisions.
+
+| Revision | Sequential median (min–max), ms | Concurrent median (min–max), ms |
+| --- | ---: | ---: |
+| PR #12 | 146.386214 (90.552829–284.902219) | 112.248824 (83.264631–205.357863) |
+| PR #13 | 134.410630 (100.166973–308.263321) | 110.535441 (81.265186–172.252145) |
+| Round 6 | 132.151029 (103.349159–336.247531) | 114.675317 (91.718775–239.007083) |
+
+Round 6 paired speed ratios were **1.0469× / 0.9284×** against PR #12 (**14/25 / 8/25** wins), and **1.0647× / 0.8379×** against PR #13 (**15/25 / 4/25** wins). Sequential performance did not drift below the previous **1.0053×** target in this rotation; concurrent performance did, and no cross-schedule no-regression claim is supported. The measurements do not isolate which phase accounted for the concurrency difference.
+
+**One final standalone `npm run bench`** on the same host (not paired with the older standalone run). Both suite outcomes remained **5/8** and **7/8**; **399 ms** summed test turn time overlaps under concurrency and is not wall time. This suite timing excludes CLI startup, recording saves, HTTP, browser and live-provider requests.
+
+| Operation | Median (observed min–max), ms |
+|---|---:|
+| eval both suites | 217.159591 (199.170905–242.912591) |
+| eval concurrent scripted pair | 148.757502 (125.988014–209.848215) |
+| diffRuns | 0.009324 (0.003078–0.016144) |
+| store list | 0.102122 (0.096830–0.697711) |
+| store get | 0.026949 (0.024792–0.039867) |
+| HTTP runs | 1.363639 (0.909139–1.962465) |
+| HTTP diff | 0.802924 (0.671919–1.280632) |
+| HTTP run | 1.399879 (0.741555–2.894233) |
+| HTTP static | 0.737588 (0.429681–0.839021) |
+| isolated AST lookup | 0.389832 (0.203702–2.175438) |
+| scripted starter syntax check | 0.104894 (0.091395–0.255888) |
+| scripted starter fixture test | 3.806647 (1.726595–16.222717) |
+| scripted syntax check | 0.111016 (0.096706–0.148042) |
+| scripted fixture test | 2.272494 (1.281180–4.936935) |
+| scripted syntax check (native reference) | 28.903849 (26.039223–31.152552) |
+| scripted fixture test (native reference) | 65.246624 (58.731466–109.432642) |
+| workspace create + close | 0.704289 (0.663390–1.078950) |
+| host-realm fixture test | 46.906302 (42.145476–54.207675) |
+| host-realm fixture test (native reference) | 346.301209 (282.790981–452.551816) |
+| fixture translation + V8 compilation | 0.003529 (0.003337–0.005423) |
+| patch generation | 0.018918 (0.014010–0.043334) |
+| HTTP empty favicon round trip | 0.166257 (0.121674–0.257989) |
+
 ## Per-hot-spot closure (historical Iteration 4)
 
 These are measured costs and constraints of the retained design, not proofs of physical minima. A 100× result would require **20.455302 ms** for both suites, versus the measured **152.534847 ms**. Shares below use that measured wall time as the denominator. Summed turn time and isolated probe estimates overlap under parallelism; they are not fractions of the measured critical path or guaranteed savings.
