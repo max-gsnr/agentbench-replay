@@ -1,0 +1,109 @@
+import { readFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
+import { diffRuns } from '../harness/diff.js';
+import { isConfig, runEval, selectTasks } from '../harness/runner.js';
+import { RunStore } from '../harness/store.js';
+import { suite } from '../tasks/suite.js';
+
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
+};
+
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+function json(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+async function body(req: IncomingMessage) {
+  if (req.headers['content-type']?.split(';', 1)[0] !== 'application/json') throw new RequestError(415, 'Expected application/json');
+  let data = '';
+  req.setEncoding('utf8');
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    data += chunk;
+    if (data.length > 4096) {
+      req.resume();
+      throw new RequestError(413, 'Request body too large');
+    }
+  }
+  try { return JSON.parse(data); }
+  catch { throw new RequestError(400, 'Invalid JSON body'); }
+}
+
+export function createApp(options: { runsDir?: string; webDir?: string } = {}) {
+  const store = new RunStore(options.runsDir ?? resolve('runs'));
+  const web = resolve(options.webDir ?? 'web/dist');
+  let active = false;
+
+  return createServer(async (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+
+    try {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+      const path = decodeURIComponent(url.pathname);
+      if (req.method === 'GET' && path === '/api/runs') return json(res, 200, await store.list());
+      if (req.method === 'GET' && path === '/api/tasks') {
+        return json(res, 200, suite.map(({ id, title, description }) => ({ id, title, description })));
+      }
+      if (path === '/api/runs/trigger') {
+        if (req.method !== 'POST') throw new RequestError(405, 'Use POST to trigger a run');
+        if (req.headers['sec-fetch-site'] === 'cross-site' ||
+            (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host)) {
+          throw new RequestError(403, 'Cross-origin requests are not allowed');
+        }
+        const input = await body(req);
+        if (!isConfig(input?.config) || input.config === 'openai-compatible') {
+          throw new RequestError(400, 'Choose a local scripted config');
+        }
+        if (input.taskIds !== undefined && (!Array.isArray(input.taskIds) || input.taskIds.some((id: unknown) => typeof id !== 'string'))) {
+          throw new RequestError(400, 'taskIds must be an array of task IDs');
+        }
+        try { selectTasks(input.taskIds); }
+        catch (error) { throw new RequestError(400, (error as Error).message); }
+        if (active) throw new RequestError(409, 'A local run is already active');
+        active = true;
+        try {
+          const run = await runEval(input.config, { taskIds: input.taskIds });
+          await store.save(run);
+          return json(res, 201, run);
+        } finally { active = false; }
+      }
+      if (req.method === 'GET' && path.startsWith('/api/runs/')) {
+        const run = await store.get(path.slice('/api/runs/'.length));
+        if (!run) throw new RequestError(404, 'Run not found');
+        return json(res, 200, run);
+      }
+      if (req.method === 'GET' && path === '/api/diff') {
+        const a = url.searchParams.get('a');
+        const b = url.searchParams.get('b');
+        if (!a || !b) throw new RequestError(400, 'Specify both a and b');
+        const [left, right] = await Promise.all([store.get(a), store.get(b)]);
+        if (!left || !right) throw new RequestError(404, 'Run not found');
+        return json(res, 200, diffRuns(left, right));
+      }
+      if (path.startsWith('/api/')) throw new RequestError(404, 'Endpoint not found');
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw new RequestError(405, 'Method not allowed');
+      const file = resolve(web, '.' + (path === '/' ? '/index.html' : path));
+      if (!file.startsWith(web + sep) || !Object.hasOwn(mime, extname(file))) throw new RequestError(404, 'File not found');
+      let content;
+      try { content = await readFile(file); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new RequestError(404, 'File not found; build the web UI first');
+        throw error;
+      }
+      res.writeHead(200, { 'Content-Type': mime[extname(file)], 'Content-Length': content.length });
+      res.end(req.method === 'HEAD' ? undefined : content);
+    } catch (error) {
+      if (error instanceof RequestError) return json(res, error.status, { error: error.message });
+      if (error instanceof URIError) return json(res, 400, { error: 'Invalid URL' });
+      console.error(error);
+      return json(res, 500, { error: 'Internal server error' });
+    }
+  });
+}

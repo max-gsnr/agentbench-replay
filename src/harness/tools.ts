@@ -1,0 +1,142 @@
+import { spawn } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createTwoFilesPatch } from 'diff';
+import ts from 'typescript';
+import type { EvalTask, ToolName, TraceTurn } from '../types.js';
+
+const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
+const testTimeout = 5000;
+const outputLimit = 48_000;
+
+type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
+
+function node(args: string[], cwd: string): Promise<Result> {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, args, {
+      cwd,
+      env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    let truncated = false;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
+    const collect = (chunk: Buffer) => {
+      const text = chunk.toString();
+      truncated ||= output.length + text.length > outputLimit;
+      if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    child.on('error', error => { clearTimeout(timer); resolve({ output: error.message, exitCode: 1 }); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      resolve({
+        output: output.replaceAll(cwd, '<workspace>').trimEnd() +
+          (truncated ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
+        exitCode: timedOut ? 124 : code ?? 1,
+      });
+    });
+  });
+}
+
+export class Workspace {
+  private constructor(private readonly cwd: string, private readonly paths: string[]) {}
+
+  static async create(task: EvalTask) {
+    const cwd = await mkdtemp(join(tmpdir(), 'agentbench-'));
+    const paths = Object.keys(task.files);
+    try {
+      for (const file of paths) {
+        if (!/^[\w.-]+\.mjs$/.test(file)) throw new Error('Invalid fixture file: ' + file);
+        await writeFile(join(cwd, file), task.files[file]);
+      }
+      await mkdir(join(cwd, 'node_modules'));
+      await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
+      return new Workspace(cwd, paths);
+    } catch (error) {
+      await rm(cwd, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  close() {
+    return rm(this.cwd, { recursive: true, force: true });
+  }
+
+  async run(name: ToolName, args: Record<string, string>): Promise<Result> {
+    const ok = (output: string, context?: TraceTurn['context']): Result => ({ output, exitCode: 0, context });
+    const read = (file: string) => readFile(join(this.cwd, file), 'utf8');
+    try {
+      switch (name) {
+        case 'list_files':
+          return ok(this.paths.join('\n'));
+        case 'read_file': {
+          if (!this.paths.includes(args.file)) throw new Error('Not a fixture file: ' + args.file);
+          const content = await read(args.file);
+          return ok(content, [{ file: args.file, label: 'full file', content }]);
+        }
+        case 'grep_search': {
+          if (!args.query) throw new Error('Query required');
+          const matches = [];
+          for (const file of this.paths) {
+            for (const [i, line] of (await read(file)).split('\n').entries()) {
+              if (line.includes(args.query)) matches.push({ file, label: 'L' + (i + 1), content: line });
+            }
+          }
+          return ok(matches.map(match => match.file + ':' + match.label + ': ' + match.content.trim()).join('\n') || 'No matches', matches);
+        }
+        case 'ast_chunk_search': {
+          if (!args.query) throw new Error('Query required');
+          const matches: TraceTurn['context'] = [];
+          for (const file of this.paths) {
+            const tree = ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+            const visit = (node: ts.Node) => {
+              if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ||
+                   ts.isVariableDeclaration(node) || ts.isFunctionExpression(node)) &&
+                   node.name?.getText(tree) === args.query) {
+                const line = tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
+                matches.push({ file, label: args.query + ' · L' + line, content: node.getText(tree) });
+              }
+              ts.forEachChild(node, visit);
+            };
+            visit(tree);
+          }
+          return ok(matches.map(match => match.file + ' · ' + match.label + '\n' + match.content).join('\n\n') || 'No matching declarations', matches);
+        }
+        case 'lsp_diagnostics': {
+          const result = await node(['--check', 'main.mjs'], this.cwd);
+          return { ...result, output: result.output || 'Node syntax check: no diagnostics in main.mjs' };
+        }
+        case 'apply_edit': {
+          if (args.file !== 'main.mjs' || !args.match || typeof args.replacement !== 'string' || args.replacement.length > 24_000) {
+            throw new Error('Expected a source edit with a nonempty match and replacement text');
+          }
+          const before = await read(args.file);
+          const index = before.indexOf(args.match);
+          if (index === -1 || before.indexOf(args.match, index + 1) !== -1) throw new Error('Match must occur exactly once');
+          const after = before.slice(0, index) + args.replacement + before.slice(index + args.match.length);
+          if (before === after) throw new Error('Edit would not change the file');
+          await writeFile(join(this.cwd, args.file), after);
+          return { output: 'Updated ' + args.file, exitCode: 0,
+            diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
+        }
+        case 'run_tests': {
+          const result = await node([
+            '--permission', '--allow-fs-read=' + this.cwd, '--allow-fs-read=' + typescriptRoot,
+            '--test', '--test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
+          ], this.cwd);
+          const reportedPassingSuite = /# pass [1-9]\d*\s*$/m.test(result.output) && /# fail 0\s*$/m.test(result.output);
+          const passed = result.exitCode === 0 && reportedPassingSuite;
+          return { ...result, exitCode: passed ? 0 : result.exitCode || 1, testStatus: passed ? 'passed' : 'failed' };
+        }
+      }
+    } catch (error) {
+      return { output: error instanceof Error ? error.message : String(error), exitCode: 1,
+        ...(name === 'run_tests' ? { testStatus: 'failed' } : {}) };
+    }
+  }
+}

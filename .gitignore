@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env*
+runs/*.tmp
+runs/*
+!runs/baseline-grep-v1.json
+!runs/ast-lsp-v2.json

@@ -1,2 +1,45 @@
-# agentbench-replay
-Local-first coding-agent evaluation harness and interactive time-travel trace diff web UI
+# AgentBench Replay
+
+A local-first evaluation harness for coding agents. Compare two runs against the same bug-fix tasks, then replay their retrieved code, edits, and test output turn by turn.
+
+## Quickstart
+
+With Node.js 22.12+ and npm, from the repository root:
+
+```sh
+npm install
+npm run serve
+```
+
+Open **http://127.0.0.1:4173**. The checked-in recordings are executions of two **scripted** local agents, not transcripts from a model. Suite Overview compares the shared tasks; open any row to scrub its synchronized trace. Use **← / →** to step, or **Jump to Divergence** to find the first meaningful tool-level difference. **Live Re-run** runs the selected candidate's scripted config and selects the new recording as Run B.
+
+The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. Each task gets one attempt per run. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
+
+## CLI
+
+```sh
+npm run cli -- list-tasks
+npm run cli -- run --config ast-lsp-v2 --task async-dag-scheduler
+npm run cli -- run --config baseline-grep-v1 --out runs/my-baseline.json
+npm run cli -- diff runs/my-baseline.json runs/ast-lsp-v2.json
+npm run generate-runs
+```
+
+Skip `--task` to run all eight tasks. Without `--out`, the CLI saves the trace to `runs/` under a new ID. Use a lowercase alphanumeric/hyphen JSON filename in `runs/` to make a custom recording visible in the UI.
+
+An optional OpenAI-compatible Chat Completions adapter uses `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4.1-mini`), and `OPENAI_BASE_URL` (default `https://api.openai.com/v1/`). For example:
+
+```sh
+npm run cli -- run --config openai-compatible --task lru-ttl-cache --trust-provider-code
+```
+
+Live model runs send fixture context, outputs, and proposed changes to the configured endpoint. The CLI flag explicitly authorizes executing model-written code. Only use it with a trusted provider in an isolated environment, such as a disposable VM with no sensitive files. Temporary directories and Node's permission limits are not a security sandbox. The web endpoint only accepts the two bundled scripted agents.
+
+## Architecture
+
+- `src/tasks/`: synthetic starter files and unchanged Node test fixtures; the scripted policies carry predetermined candidate patches.
+- `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and real `node --test` results. Traces are saved as JSON; the comparison engine aligns tasks by ID and turns by step number.
+- `src/server/` and `web/`: local HTTP API with a React/Vite interface; the server binds to loopback by default.
+- `tests/`: fixture, tool, replay, comparison, and HTTP integration tests. Run `npm test` and `npm run build` locally.
+
+For screenshots, start the server and open Suite Overview, then choose **JSON Patch moves replace array items** and seek to its edit turn in Time-Travel Diff.
