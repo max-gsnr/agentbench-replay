@@ -10,6 +10,7 @@ import type { EvalTask, ToolName, TraceTurn } from '../types.js';
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
+const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
 
@@ -126,8 +127,9 @@ export class Workspace {
         }
         case 'run_tests': {
           const result = await node([
-            '--permission', '--allow-fs-read=' + this.cwd, '--allow-fs-read=' + typescriptRoot,
-            '--test', '--test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
+            '--disable-warning=ExperimentalWarning', permissionFlag,
+            '--allow-fs-read=' + this.cwd, '--allow-fs-read=' + typescriptRoot,
+            '--test', '--experimental-test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
           ], this.cwd);
           const reportedPassingSuite = /# pass [1-9]\d*\s*$/m.test(result.output) && /# fail 0\s*$/m.test(result.output);
           const passed = result.exitCode === 0 && reportedPassingSuite;
