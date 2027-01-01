@@ -11,6 +11,7 @@ import { createApp } from '../src/server/index.js';
 import { scriptedEdit, suite } from '../src/tasks/suite.js';
 import { compileFixture } from '../src/harness/fixture-vm.js';
 import type { EvalRun } from '../src/types.js';
+import { profileAstWorker } from './bench-ast-worker.js';
 
 const store = new RunStore('runs');
 const a = 'baseline-grep-v1';
@@ -20,6 +21,7 @@ const right = await store.get(b);
 assert.ok(left && right && left.tasks.length === 8 && right.tasks.length === 8);
 const results: Record<string, { medianMs: number; samplesMs: number[] }> = {};
 const evalWork: Record<string, number[]> = {};
+const evalCalls: Record<string, number[]> = {};
 const baseline = JSON.parse(await readFile(new URL('./bench-baseline.json', import.meta.url), 'utf8')) as Record<string, number>;
 const iteration1 = JSON.parse(await readFile(new URL('./bench-iteration1.json', import.meta.url), 'utf8')) as Record<string, number>;
 
@@ -29,12 +31,17 @@ function median(values: number[]) {
 
 function recordWork(runs: EvalRun[]) {
   const totals: Record<string, number> = {};
+  const calls: Record<string, number> = {};
   for (const run of runs) {
     for (const task of run.tasks) {
-      for (const turn of task.turns) totals[turn.tool.name] = (totals[turn.tool.name] ?? 0) + turn.latencyMs;
+      for (const turn of task.turns) {
+        totals[turn.tool.name] = (totals[turn.tool.name] ?? 0) + turn.latencyMs;
+        calls[turn.tool.name] = (calls[turn.tool.name] ?? 0) + 1;
+      }
     }
   }
   for (const [tool, ms] of Object.entries(totals)) (evalWork[tool] ??= []).push(ms);
+  for (const [tool, count] of Object.entries(calls)) (evalCalls[tool] ??= []).push(count);
 }
 
 async function measure(name: string, samples: number, batch: number, work: () => unknown) {
@@ -82,8 +89,12 @@ try {
   const edits = scriptedEdit(fixture.id, a).edits;
   const before = fixture.files['main.mjs'];
   const after = edits.reduce((source, edit) => source.replace(edit.match, () => edit.replacement), before);
+  const query = scriptedEdit(fixture.id, b).query;
   const workspace = await Workspace.create(fixture, true);
   try {
+    await measure('isolated AST lookup', 11, 20, async () => {
+      assert.equal((await workspace.run('ast_chunk_search', { query })).exitCode, 0);
+    });
     await measure('isolated syntax check', 11, 1, async () => {
       assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
     });
@@ -151,11 +162,14 @@ try {
     parallelism: availableParallelism(),
     subprocessOnly: process.env.AGENTBENCH_SUBPROCESS_TESTS === '1',
     coldTestWorkers: process.env.AGENTBENCH_COLD_TEST_WORKERS === '1',
+    workerLoadsTypeScript: process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1',
     results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
       ...timings, ...(baseline[name] ? { baselineMedianMs: baseline[name], speedup: baseline[name] / timings.medianMs } : {}),
       ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], iteration2Speedup: iteration1[name] / timings.medianMs } : {}),
     }])),
     medianSummedToolMs: Object.fromEntries(Object.entries(evalWork).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
+    medianToolCalls: Object.fromEntries(Object.entries(evalCalls).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
+    astWorkerProfile: await profileAstWorker(),
   }, null, 2));
 } finally {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

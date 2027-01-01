@@ -19,6 +19,14 @@ const vmFixtures = new Set([
   'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
   'sql-builder-escape', 'async-dag-scheduler',
 ]);
+const resolverSource = /^import ts from 'typescript';\n/;
+const resolverParse = /const tree = ts\.createSourceFile\(from, source, ts\.ScriptTarget\.Latest, true\);\n  return tree\.statements\.filter\(node => ts\.isImportDeclaration\(node\) && ts\.isStringLiteral\(node\.moduleSpecifier\)\)\n    \.map\(node => resolveImport\(from, node\.moduleSpecifier\.text, files\)\);/;
+
+function parseImportSpecifiers(file: string, source: string): string[] {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  return tree.statements.flatMap(node =>
+    ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) ? [node.moduleSpecifier.text] : []);
+}
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
 
@@ -198,6 +206,18 @@ export class Workspace {
                 try { return await runFixture(source, tests); }
                 catch { /* Unsupported fixture: use the native test runner. */ }
               } else {
+                let testDir = this.cwd;
+                let parser: typeof parseImportSpecifiers | undefined;
+                if (this.scripted.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1' &&
+                    resolverSource.test(source) && resolverParse.test(source)) {
+                  testDir = await mkdtemp(join(this.cwd, 'prepared-'));
+                  await Promise.all([
+                    writeFile(join(testDir, 'main.mjs'), source.replace(resolverSource, '').replace(resolverParse,
+                      'return globalThis.fixtureImportSpecifiers(from, source).map(specifier => resolveImport(from, specifier, files));')),
+                    writeFile(join(testDir, 'main.test.mjs'), tests),
+                  ]);
+                  parser = parseImportSpecifiers;
+                }
                 const worker = this.worker ?? new TestWorker();
                 this.worker = undefined;
                 const summary = tapSummary();
@@ -207,13 +227,18 @@ export class Workspace {
                   truncated ||= output.length + text.length > outputLimit;
                   output += text.slice(0, Math.max(0, outputLimit - output.length));
                 };
-                const code = await worker.run(join(this.cwd, 'main.test.mjs'), testTimeout, text => {
-                  summary.collect(text);
-                  collect(text);
-                }, collect);
+                let code: number;
+                try {
+                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, text => {
+                    summary.collect(text);
+                    collect(text);
+                  }, collect, parser);
+                } finally {
+                  if (parser) await rm(testDir, { recursive: true, force: true });
+                }
                 const passed = code === 0 && summary.passed();
                 return { exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed',
-                  output: output.replaceAll(this.cwd, '<workspace>').trimEnd() +
+                  output: output.replaceAll(testDir, '<workspace>').replaceAll(this.cwd, '<workspace>').trimEnd() +
                     (truncated ? '\n[output truncated]' : '') + (code === 124 ? '\n[command timed out]' : '') };
               }
             }

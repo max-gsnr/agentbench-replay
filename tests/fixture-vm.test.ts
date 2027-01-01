@@ -121,3 +121,32 @@ test('uncertified bytes retain native ESM diagnostics and native test execution'
     await workspace.close();
   }
 });
+
+test('prepared resolver workers get fresh arrays and contain parser errors', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentbench-parser-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'main.test.mjs');
+  await writeFile(file, `
+    import assert from 'node:assert/strict';
+    import test from 'node:test';
+    test('parses source', () => {
+      assert.deepEqual(globalThis.fixtureImportSpecifiers('main.ts', ''), []);
+      assert.deepEqual(globalThis.fixtureImportSpecifiers('main.ts', 'import "new";'), ['new']);
+      assert.throws(() => globalThis.fixtureImportSpecifiers('main.ts', 'bad'), /^Error: parser sentinel$/);
+    });
+  `);
+  const worker = new TestWorker();
+  let output = '';
+  try {
+    const collect = (text: string) => { output += text; };
+    const requests: [string, string][] = [];
+    const code = await worker.run(file, 3000, collect, collect, (filename, source) => {
+      requests.push([filename, source]);
+      if (source === 'bad') throw Error('parser sentinel');
+      return source ? ['new'] : [];
+    });
+    assert.equal(code, 0);
+    assert.match(output, /^ok 1 - parses source$/m);
+    assert.deepEqual(requests, [['main.ts', ''], ['main.ts', 'import "new";'], ['main.ts', 'bad']]);
+  } finally { await worker.close(); }
+});
