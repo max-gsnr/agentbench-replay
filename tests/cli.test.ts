@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { configs } from '../src/harness/runner.js';
+import { readRun, writeRun } from '../src/harness/store.js';
 
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
 const run = (...args: string[]) => promisify(execFile)(process.execPath, [
@@ -32,4 +34,18 @@ test('CLI rejects empty task and output values', async () => {
     await assert.rejects(run(task), { code: 1, stderr: /--task requires a non-empty task ID/ });
   }
   await assert.rejects(run('--out='), { code: 1, stderr: /--out requires a non-empty path/ });
+});
+
+test('concurrent non-forced saves cannot overwrite the winning recording', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'agentbench-write-test-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const out = join(directory, 'recording.json');
+  const first = { id: 'first', createdAt: new Date().toISOString(), config: configs['baseline-grep-v1'], tasks: [] };
+  const second = { ...first, id: 'second' };
+  const entries = [first, second];
+  const results = await Promise.allSettled(entries.map(entry => writeRun(out, entry)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  const rejected = results.find(result => result.status === 'rejected');
+  assert.match(rejected?.reason.message, /Recording already exists:.*--force/);
+  assert.deepEqual(await readRun(out), entries[results.findIndex(result => result.status === 'fulfilled')]);
 });

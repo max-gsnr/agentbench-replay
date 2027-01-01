@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EvalRun, RunSummary } from '../types.js';
 
@@ -31,14 +31,21 @@ export async function requireUnusedRunPath(path: string) {
 
 export async function writeRun(path: string, run: EvalRun, overwrite = false) {
   await mkdir(dirname(path), { recursive: true });
+  const content = JSON.stringify(run, null, 2) + '\n';
+  if (!overwrite) {
+    try {
+      await writeFile(path, content, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw runExists(path);
+      throw error;
+    }
+    return;
+  }
+
   const temp = path + '.' + randomUUID() + '.tmp';
   try {
-    await writeFile(temp, JSON.stringify(run, null, 2) + '\n', { flag: 'wx' });
-    if (overwrite) await rename(temp, path);
-    else await link(temp, path);
-  } catch (error) {
-    if (!overwrite && (error as NodeJS.ErrnoException).code === 'EEXIST') throw runExists(path);
-    throw error;
+    await writeFile(temp, content, { flag: 'wx' });
+    await rename(temp, path);
   } finally {
     await rm(temp, { force: true });
   }
