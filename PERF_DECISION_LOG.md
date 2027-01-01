@@ -482,6 +482,66 @@ Round 6 paired speed ratios were **1.0469× / 0.9284×** against PR #12 (**14/25
 | patch generation | 0.018918 (0.014010–0.043334) |
 | HTTP empty favicon round trip | 0.166257 (0.121674–0.257989) |
 
+## Independent audit — Round 7 (`722e2ba`)
+
+Task comparison now returns `equal`, `different`, or `unverified`. **A reported `equal` means every compared value was fully read and encoded injectively.** This is a guarantee about the compared diagnostic values and tool results, after deliberately excluding runtime noise such as native Error stacks, known workspace path prefixes, and typed aggregate timing. It is not a guarantee about private state or everything a test could observe. Where comparison data is incomplete, `unverified` takes precedence; a known divergence is still reported separately.
+
+| Finding | Outcome |
+| --- | --- |
+| Authored assertion diff-shaped text | Keep the original message in the trace when a diff-shaped suffix cannot be authenticated. Node can append a generated diff even when `generatedMessage=false`; the normalized display remains readable but the task cannot compare equal on that evidence. |
+| Cut-off projection | Raise depth from 24 to 40; keep the 512-node/field budget. Node, depth, and string cutoffs, unreadable values, and unsupported state yield explicit reasons. A digest can detect a difference but is not evidence of completeness. |
+| Keys and Error fields | Compare typed structural records rather than just display text. Encode key boundaries, identify local symbols by graph-relative identity, and distinguish registry symbols from local symbols. Unresolved cross-run local identity remains unverified. Ordinary Error `diff` and `generatedMessage` are retained. |
+| Worker-backed performance | Deferred the reporter's crypto load until long-string projection. Keep native, worker, and direct VM parity on audited fixtures. See below for the paired result and attribution limits. |
+| Opaque values and capture | Proxies cannot verify equality. Keep typed test results, plans, and summary outside the diagnostic prefix and append them to truncated display output. Missing summaries and truncated streams or records are unverified. Stock Node's direct hostile throws still sometimes fail to deliver a summary; there is no result to recover in those cases. |
+
+The checked-in older traces lack coverage metadata and therefore cannot verify equality. Same-run comparisons do not bypass that check. Generated-graph regression tests cover independent edits in arrays, objects, Maps, Sets, deep and wide graphs, colliding keys, opaque reads and assertion text. Clean stack, path, and timing drift remains equivalent in the covered cases. The reviewer's coercion and hostile scripts predate the three-valued API: their numeric `change:null` alone does not establish equality. The current regression tests assert the comparison field.
+
+### Paired controls
+
+Machine: `devin-box`, Ubuntu 22.04.5, Linux 6.8.0-1060-aws, Intel Xeon under KVM, four available CPUs and 16,367,788 KiB RAM, Node 24.24.0. Ran `node --import tsx scripts/swapped.mts <snapshot-root> 25 pr12` using the reviewer's driver from the audit attachment, with the default affinity. The first run compared audited main to PR #12 (`1c0db0a`); the second used `AGENTBENCH_AUDIT_CANDIDATE=round7`. Both runs checked exact suite outcome/tool/exit/diff parity, not byte-for-byte compatibility of the new trace fields with the old schema. Separately, the reviewer's `verify.mts` checked exact non-latency trace parity between backends on the final reporter.
+
+| Candidate / schedule | Candidate median (min–max), ms | PR #12 median (min–max), ms | Median paired speed; wins | Candidate first / reference first |
+| --- | ---: | ---: | ---: | ---: |
+| Audited main / serial | 157.889585 (113.954413–292.307028) | 150.160779 (106.465678–432.715095) | 0.91066×; 3/25 | 0.91066× / 0.90115× |
+| Audited main / concurrent | 135.856248 (100.208751–237.191507) | 130.404987 (92.315724–259.459253) | 0.92745×; 9/25 | 0.97006× / 0.88677× |
+| Round 7 / serial | 194.682840 (110.005923–367.828329) | 194.113627 (105.415880–446.463313) | 1.01794×; 15/25 | 1.00160× / 1.03542× |
+| Round 7 / concurrent | 166.817544 (86.978515–334.146021) | 174.012758 (91.142228–336.436064) | 1.02932×; 13/25 | 0.97999× / 1.03691× |
+
+The overall paired ratios cleared 1× in this run, but concurrent candidate-first did not, and the serial marginal median was still slightly higher. These samples do not establish order-independent recovery. On the audited-main controls, worker group deltas were +21/+19 ms and parent CPU deltas were +34.191/+28.099 ms (serial/concurrent); in the candidate pairing these were −13/−18 ms and +9.753/+10.081 ms. Summed turn durations are not wall-time components.
+
+Parent CPU profiles of 35 evaluations restricted to the worker-backed AST resolver and JSON Patch tasks did not isolate one causal operation: module format detection sampled 138.7 ms on PR #12, 143.3 ms on audited main, and 257.4 ms on Round 7, while other sampled categories moved in both directions. The profiles do not measure CPU inside the worker isolate. To test whether the crypto import alone accounted for the regression, paired audited main against both supplied prototypes, 25 pairs per schedule, with exact non-latency traces. Audited main's median reference/current ratios against lazy crypto were 0.93077× serial and 0.95638× concurrent; against metadata reuse they were 1.04761× and 0.99961×. This supports deferring the import as a contributor, not identifying it as the sole cause; the reviewer's lazy-vs-PR-12 control still fell short. Metadata reuse was not adopted. A next isolation step is to take worker-local profiles and compare repeated A/B controls with randomized order and fixed host load.
+
+### Final standalone benchmark
+
+One final `npm run bench` on the machine above. These are measured medians and min–max ranges, not intervals or promises about other machines. The audited suite outcomes remain 5/8 and 7/8.
+
+| Operation | Median (ms) | Min–max (ms) |
+| --- | ---: | ---: |
+| eval both suites | 156.908489 | 134.367213–212.151167 |
+| eval concurrent scripted pair | 147.711964 | 134.578278–182.576593 |
+| diffRuns | 0.007327 | 0.004691–0.047233 |
+| store list | 0.233829 | 0.102431–0.858519 |
+| store get | 0.033150 | 0.027558–0.149605 |
+| HTTP runs | 1.469554 | 0.821408–2.632186 |
+| HTTP diff | 1.851085 | 1.076153–3.286460 |
+| HTTP run | 1.467186 | 1.060764–2.459143 |
+| HTTP static | 0.857757 | 0.316263–1.090036 |
+| isolated AST lookup | 0.341455 | 0.275953–3.097835 |
+| scripted starter syntax check | 0.100124 | 0.090944–0.287216 |
+| scripted starter fixture test | 3.427212 | 2.154027–10.344154 |
+| scripted syntax check | 0.173565 | 0.119366–0.623160 |
+| scripted fixture test | 2.283649 | 1.746557–3.954930 |
+| scripted syntax check (native reference) | 62.373013 | 37.327773–110.411517 |
+| scripted fixture test (native reference) | 91.257986 | 71.251213–108.479000 |
+| workspace create + close | 0.745782 | 0.664588–1.010415 |
+| host-realm fixture test | 54.675277 | 45.729688–95.191020 |
+| host-realm fixture test (native reference) | 312.506103 | 283.470951–527.188877 |
+| fixture translation + V8 compilation | 0.005768 | 0.003675–0.006338 |
+| patch generation | 0.029451 | 0.024484–0.109494 |
+| HTTP empty favicon round trip | 0.254754 | 0.189824–0.361933 |
+
+Tests: 51 passed on Node 24.24.0 and 22.12.0. Typecheck, build, benchmark and whitespace check completed. Reviewer coercions, edges, projection, parity, fast-path, hostile, and hostile matrix scripts exited 0. Stock Node boundary returned 1 for the ordinary failure, and deadline exit 124 for getter, proxy and revoked proxy. The comparison UI was not visually verified.
+
 ## Per-hot-spot closure (historical Iteration 4)
 
 These are measured costs and constraints of the retained design, not proofs of physical minima. A 100× result would require **20.455302 ms** for both suites, versus the measured **152.534847 ms**. Shares below use that measured wall time as the denominator. Summed turn time and isolated probe estimates overlap under parallelism; they are not fractions of the measured critical path or guaranteed savings.

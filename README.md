@@ -27,6 +27,8 @@ npm run generate-runs
 
 Skip `--task` to run all eight tasks. Without `--out`, the CLI saves the trace to `runs/` under a new ID. Use a lowercase alphanumeric/hyphen JSON filename in `runs/` to make a custom recording visible in the UI. Existing recordings are protected unless you also pass `--force`. The `generate-runs` script intentionally replaces the two bundled recordings.
 
+Task comparison is separate from test outcome. It is `equal`, `different`, or `unverified`. An unverified task may have known differences (`firstDivergence`), but one or more turns could not be fully compared (`firstUnverified`). Older test recordings without completeness metadata are unverified; rerun them for a verified comparison.
+
 An optional OpenAI-compatible Chat Completions adapter uses `OPENAI_API_KEY`, `OPENAI_MODEL` (default `gpt-4.1-mini`), and `OPENAI_BASE_URL` (default `https://api.openai.com/v1/`). For example:
 
 ```sh

@@ -60,8 +60,9 @@ test('noisy test runs use the complete TAP summary while capping trace output', 
     });
     try {
       const result = await workspace.run('run_tests', {});
-      assert.match(result.output, /\[output truncated\]$/, name);
-      assert.doesNotMatch(result.output, /# tests \d/, name);
+      assert.match(result.output, /\[output truncated\]/, name);
+      assert.match(result.output, /^# tests 1$/m, name);
+      assert.match(result.output, /^(?:not )?ok 1 - /m, name);
       assert.equal(result.testStatus, expected, name);
       assert.equal(result.exitCode === 0, expected === 'passed', name);
     } finally {
@@ -642,6 +643,77 @@ test('a hostile throw is never reported as a completed passing native run', asyn
       assert.match(result.testOutput!.report, /^# tests 2$/m);
     }
   } finally { await workspace.close(); }
+});
+
+test('three-valued replay never equates an independent edit to a generated failure graph', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  const wrap = (result: Awaited<ReturnType<Workspace['run']>>) => ({
+    ...run, tasks: [{ ...task, turns: [{ ...task.turns.at(-1)!, ...result }] }],
+  });
+  const record = async (body: string, offset = '', tail = '') => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': offset +
+      "import test from 'node:test'; import assert from 'node:assert/strict';\n" +
+      "test('failure', async () => {" + body + "});\ntest('following', () => {});\n" + tail,
+    } });
+    try { return await workspace.run('run_tests', {}); }
+    finally { await workspace.close(); }
+  };
+  let seed = 692;
+  const generated = (leaf: string, key: number) => {
+    let graph = leaf;
+    for (let i = 0; i < 6; i++) {
+      key >>>= 2;
+      graph = ['({ child: $ })', '[0, $]', 'new Set([$])', 'new Map([[0, $]])'][key & 3].replace('$', graph);
+    }
+    return graph;
+  };
+  const shapes = [
+    '({ get missing() { throw Error("unreadable"); }, value: $ })',
+    'new Proxy([$], {})',
+    'Array.from({length: 600}, (_, i) => i < 599 ? 0 : $)',
+    'Object.fromEntries(Array.from({length: 600}, (_, i) => [i, i < 599 ? 0 : $]))',
+    'new Map(Array.from({length: 600}, (_, i) => [i, i < 599 ? 0 : $]))',
+    'new Set([...Array.from({length: 600}, (_, i) => i), $])',
+    'Array.from({length: 48}).reduce(child => ({child}), $)',
+    '({ [Symbol("s")]: $, [Symbol("s")]: 0 })',
+    '({ [Symbol.for("s")]: $ })',
+    '({ ["a\\nb"]: $, a: { b: "same" } })',
+    '"x".repeat(8200) + $',
+    'Object.assign(new Error("nested"), { diff: $ })',
+    'Object.assign(new Error("nested"), { generatedMessage: $ })',
+  ];
+  for (const [i, shape] of shapes.entries()) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const body = (leaf: string) => 'const error = new Error("outer", { cause: ' +
+      generated(shape.replace('$', JSON.stringify(leaf)), seed) + ' }); error.cause.root = error; throw error;';
+    const [a, b] = await Promise.all([record(body('old')), record(body('new'))]);
+    const comparison = diffRuns(wrap(a), wrap(b)).tasks[0];
+    assert.match(a.output, /^ok 2 - following$/m, shape);
+    assert.notEqual(comparison.comparison, 'equal', shape);
+    const self = diffRuns(wrap(a), wrap(a)).tasks[0];
+    if (i < 8 || i === 10) {
+      assert.equal(self.comparison, 'unverified', shape);
+      assert.equal(self.firstUnverified, 1, shape);
+    } else assert.equal(self.comparison, 'equal', shape);
+  }
+  const authored = (suffix: string) => 'const error = new assert.AssertionError({ actual: { nested: Error("n") }, ' +
+    'expected: 0, operator: "deepStrictEqual" }); error.generatedMessage = false; ' +
+    'error.message = "authored\\n+ actual - expected\\n\\n+ ' + suffix + '\\n"; throw error;';
+  const [old, changed] = await Promise.all([record(authored('old')), record(authored('new'))]);
+  assert.match(old.testOutput!.authored!, /authored.*old/);
+  assert.match(changed.testOutput!.authored!, /authored.*new/);
+  assert.notEqual(diffRuns(wrap(old), wrap(changed)).tasks[0].comparison, 'equal');
+  const failure = 'assert.deepEqual({ cause: new Error("same") }, 0);';
+  const [a, b] = await Promise.all([record(failure), record('await new Promise(r => setTimeout(r, 6));' + failure, '\n\n')]);
+  assert.equal(diffRuns(wrap(a), wrap(b)).tasks[0].comparison, 'equal');
+  const empty = { ...run, tasks: [{ ...task, turns: [] }] };
+  assert.equal(diffRuns(empty, empty).tasks[0].comparison, 'equal');
+  const oversized = await record('throw new Error("outer");', '',
+    'test("last", t => t.diagnostic("x".repeat(60_000)));\ntest("tail", () => {});');
+  assert.match(oversized.testOutput!.report, /^ok 4 - tail$/m);
+  assert.match(oversized.output, /^# tests 4$/m);
+  assert.equal(diffRuns(wrap(oversized), wrap(oversized)).tasks[0].comparison, 'unverified');
 });
 
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
