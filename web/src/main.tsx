@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
+import { costDigits, metricDirection } from './metrics';
 import './styles.css';
 
 const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
@@ -24,6 +25,14 @@ const toolLabels: Record<string, string> = {
   list_files: 'List files', read_file: 'Read file', grep_search: 'Grep search', ast_chunk_search: 'AST search',
   lsp_diagnostics: 'Syntax diagnostics', apply_edit: 'Apply edit', run_tests: 'Run tests',
 };
+const toolShort: Record<string, string> = {
+  list_files: 'List', read_file: 'Read', grep_search: 'Grep', ast_chunk_search: 'AST',
+  lsp_diagnostics: 'Check', apply_edit: 'Edit', run_tests: 'Test',
+};
+const turnLegend = [
+  { state: 'tool', label: 'Tool' }, { state: 'edit', label: 'Edit' },
+  { state: 'good', label: 'Test passed' }, { state: 'bad', label: 'Test or tool failed' },
+];
 const signed = (n: number, formatted: string) => n > 0 ? '+' + formatted : n < 0 ? '−' + formatted : formatted;
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
@@ -40,30 +49,56 @@ function App() {
   const [a, setA] = useState('');
   const [b, setB] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const [refreshing, setRefreshing] = useState(true);
+  const [refreshError, setRefreshError] = useState('');
   const [view, setView] = useState<'suite' | 'trace'>('suite');
   const [comparison, setComparison] = useState<{ diff: RunDiff; left: EvalRun; right: EvalRun }>();
   const [filter, setFilter] = useState<Outcome | 'all'>('all');
   const [taskId, setTaskId] = useState('');
-  const [step, setStep] = useState(1);
+  const [stepIndex, setStep] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [running, setRunning] = useState(false);
+  const [target, setTarget] = useState<'A' | 'B'>('B');
   const [loadError, setLoadError] = useState('');
   const [runError, setRunError] = useState('');
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
+    const onFocus = () => setRefresh(value => value + 1);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
+    setRefreshing(true);
+    setRefreshError('');
     api<RunSummary[]>('runs', { signal: controller.signal }).then(list => {
+      if (controller.signal.aborted) return;
       setRuns(list);
-      setA((list.find(run => run.id === 'baseline-grep-v1') ?? list[0])?.id ?? '');
-      setB((list.find(run => run.id === 'ast-lsp-v2') ?? list[1] ?? list[0])?.id ?? '');
+      const pick = (side: 'A' | 'B') => (current: string) => {
+        if (list.some(run => run.id === current)) return current;
+        const defaultId = side === 'A' ? 'baseline-grep-v1' : 'ast-lsp-v2';
+        return (list.find(run => run.id === defaultId) ?? list[side === 'A' ? 0 : 1] ?? list[0])?.id ?? '';
+      };
+      setA(pick('A'));
+      setB(pick('B'));
     }).catch(error => {
-      if (!controller.signal.aborted) setLoadError(error.message);
+      if (!controller.signal.aborted) setRefreshError(error.message);
     }).finally(() => {
-      if (!controller.signal.aborted) setLoaded(true);
+      if (!controller.signal.aborted) {
+        setRefreshing(false);
+        setLoaded(true);
+      }
     });
     return () => controller.abort();
-  }, []);
+  }, [refresh]);
+
+  const selectedA = runs.find(run => run.id === a);
+  const selectedB = runs.find(run => run.id === b);
+  const revisionA = selectedA?.createdAt;
+  const revisionB = selectedB?.createdAt;
 
   useEffect(() => {
     if (!a || !b) return;
@@ -77,14 +112,13 @@ function App() {
     ]).then(([diff, left, right]) => {
       if (!controller.signal.aborted) {
         setComparison({ diff, left, right });
-        setStep(1);
         setPlaying(false);
       }
     }).catch(error => {
       if (!controller.signal.aborted) setLoadError(error.message);
     });
     return () => controller.abort();
-  }, [a, b]);
+  }, [a, b, revisionA, revisionB]);
 
   const active = comparison?.diff.a === a && comparison.diff.b === b ? comparison : undefined;
   const diff = active?.diff;
@@ -92,8 +126,13 @@ function App() {
   const left = active?.left.tasks.find(item => item.taskId === task?.taskId);
   const right = active?.right.tasks.find(item => item.taskId === task?.taskId);
   const max = Math.max(left?.turns.length ?? 0, right?.turns.length ?? 0);
-  const selectedB = runs.find(run => run.id === b);
-  const config = rerunConfig(selectedB?.config.id, loaded && !loadError && !a && !b && !runs.length);
+  const step = max ? Math.min(stepIndex, max) : 1;
+  const selected = target === 'A' ? selectedA : selectedB;
+  const config = rerunConfig(selected?.config.id, loaded && !refreshError && !a && !b && !runs.length);
+
+  useEffect(() => {
+    if (max) setStep(current => Math.min(current, max));
+  }, [max]);
 
   useEffect(() => {
     if (!playing || view !== 'trace' || step >= max) return;
@@ -113,7 +152,7 @@ function App() {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
       setPlaying(false);
-      setStep(value => Math.max(1, Math.min(max, value + (event.key === 'ArrowRight' ? 1 : -1))));
+      setStep(value => Math.max(1, Math.min(max, Math.min(value, max) + (event.key === 'ArrowRight' ? 1 : -1))));
     };
     window.addEventListener('keydown', keydown);
     return () => window.removeEventListener('keydown', keydown);
@@ -128,18 +167,27 @@ function App() {
 
   async function rerun() {
     if (running || !config) return;
+    setPlaying(false);
     setRunError('');
     setNotice('');
     setRunning(true);
     try {
+      const selectedTrace = selected && await api<EvalRun>('runs/' + encodeURIComponent(selected.id));
       const run = await api<EvalRun>('runs/trigger', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config, taskIds: selectedTrace?.tasks.length ? selectedTrace.tasks.map(item => item.taskId) : undefined }),
       });
-      const list = await api<RunSummary[]>('runs');
-      setRuns(list);
-      setA(current => current || run.id);
-      setB(current => current === b ? run.id : current);
-      setNotice('Re-run recorded · ' + run.tasks.filter(item => item.passed).length + '/' + run.tasks.length + ' passed');
+      const passedCount = run.tasks.filter(item => item.passed).length;
+      setRuns(list => [{ id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length, passedCount }, ...list.filter(item => item.id !== run.id)]);
+      if (target === 'A') {
+        setA(current => current === a ? run.id : current);
+        setB(current => current || run.id);
+      } else {
+        setA(current => current || run.id);
+        setB(current => current === b ? run.id : current);
+      }
+      setRefresh(value => value + 1);
+      setNotice('Run ' + target + ' · ' + run.config.label + ' recorded · ' + passedCount + '/' + run.tasks.length + ' passed');
     } catch (error) {
       setRunError((error as Error).message);
     } finally {
@@ -161,7 +209,7 @@ function App() {
           <div className="local"><span className="status-dot" /> LOCAL WORKSPACE</div>
         </div>
       </header>
-      <main className="shell main">
+      <main className={'shell main ' + (view === 'trace' ? 'trace-view' : '')}>
         <div className="hero">
           <div className="eyebrow"><span>⇄</span> CODING AGENT EVALUATIONS</div>
           <h1>Run comparison<span>.</span></h1>
@@ -171,13 +219,21 @@ function App() {
           <RunPicker side="A" value={a} runs={runs} choose={choose} />
           <span className="versus" aria-hidden="true">VS</span>
           <RunPicker side="B" value={b} runs={runs} choose={choose} />
-          <button className="primary" type="button" disabled={running || !config} onClick={rerun}
-            title={selectedB && !config ? 'Only local scripted configurations can be re-run in the web UI' : undefined}>
-            <span aria-hidden="true">⟳</span> {running ? 'Running suite…' : selectedB && !config ? 'CLI Re-run Only' : 'Live Re-run'}
-          </button>
+          <div className="run-actions">
+            <button className="secondary" type="button" disabled={refreshing} onClick={() => setRefresh(value => value + 1)}>Refresh<span className="sr-only"> recordings</span></button>
+            <select className="rerun-target" aria-label="Live re-run target" value={target} disabled={running} onChange={event => setTarget(event.target.value === 'A' ? 'A' : 'B')}>
+              <option value="A">Run A</option><option value="B">Run B</option>
+            </select>
+            <button className="primary" type="button" disabled={running || !config} onClick={rerun}
+              title={selected && !config ? 'Only local scripted configurations can be re-run in the web UI' : selected?.config.label ?? config}>
+              {running ? 'Re-running ' + target + '…' : selected && !config ? 'CLI Re-run Only' : 'Live Re-run ' + target}
+              {selected && <span className="rerun-config">{selected.config.label}</span>}
+            </button>
+          </div>
         </section>
-        {runError && <p className="banner error" role="alert">{runError}</p>}
-        {notice && <p className="banner" role="status">{notice}</p>}
+        {refreshError && <Banner error dismiss={() => setRefreshError('')}>{'Could not refresh recordings: ' + refreshError}</Banner>}
+        {runError && <Banner error dismiss={() => setRunError('')}>{runError}</Banner>}
+        {notice && <Banner dismiss={() => setNotice('')}>{notice}</Banner>}
         <nav className="tabs" aria-label="Replay views">
           <button aria-current={view === 'suite' ? 'page' : undefined} onClick={() => { setView('suite'); setPlaying(false); }}><span aria-hidden="true">▦</span> Suite Overview</button>
           <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => setView('trace')}><span aria-hidden="true">⌁</span> Time-Travel Diff</button>
@@ -208,10 +264,13 @@ function App() {
                   const l = left?.turns[index];
                   const r = right?.turns[index];
                   const state = [l, r].some(turn => turn && turn.exitCode !== 0) ? 'bad' : [l, r].some(turn => turn?.testStatus === 'passed') ? 'good' : [l, r].some(turn => turn?.diff) ? 'edit' : '';
-                  const label = [l, r].map(turn => turn ? toolLabels[turn.tool.name] : 'No turn').join(' / ');
-                  return <button key={index} title={label} aria-label={'Turn ' + (index + 1) + ': ' + label} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}{index + 1 === task.firstDivergence && <i />}</button>;
+                  const label = 'Run A: ' + (l ? toolLabels[l.tool.name] : 'No turn') + ' / Run B: ' + (r ? toolLabels[r.tool.name] : 'No turn');
+                  const short = [...new Set([l, r].flatMap(turn => turn ? [toolShort[turn.tool.name]] : []))].join(' / ');
+                  const description = label + ' · ' + turnLegend.find(item => item.state === (state || 'tool'))?.label;
+                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{index + 1 === task.firstDivergence && <i />}</button>;
                 })}
               </div>
+              <div className="turn-legend" aria-label="Timeline legend">{turnLegend.map(({ state, label }) => <span key={state} className={state}>{label}</span>)}</div>
             </section> : <p className="empty">No steps were recorded for this task.</p>}
             {!!max && <div className="inspectors">
               <Inspector side="A" title={active?.left.config.label ?? ''} trace={left} step={step} />
@@ -224,13 +283,18 @@ function App() {
   );
 }
 
+function Banner({ children, error, dismiss }: { children: string; error?: boolean; dismiss: () => void }) {
+  return <div className={'banner dismissible' + (error ? ' error' : '')}><span role={error ? 'alert' : 'status'}>{children}</span><button type="button" onClick={dismiss} aria-label="Dismiss message">×</button></div>;
+}
+
 function RunPicker({ side, runs, value, choose }: { side: 'A' | 'B'; runs: RunSummary[]; value: string; choose: (side: 'A' | 'B', value: string) => void }) {
+  const current = runs.find(run => run.id === value);
   return <label className="picker">
     <span className={'side side-' + side}>{side}</span>
     <span className="picker-inner"><span>RUN {side} <span className="picker-role">/ {side === 'A' ? 'REFERENCE' : 'CANDIDATE'}</span></span>
-      <select aria-label={'Run ' + side} value={value} disabled={!runs.length} onChange={event => choose(side, event.target.value)}>
+      <select aria-label={'Run ' + side} title={current?.id} value={value} disabled={!runs.length} onChange={event => choose(side, event.target.value)}>
         {!runs.length && <option value="">No recordings</option>}
-        {runs.map(run => <option key={run.id} value={run.id}>{run.config.label}{run.id !== run.config.id ? ' · ' + new Date(run.createdAt).toLocaleString() : ' · recorded'}</option>)}
+        {runs.map(run => <option key={run.id} value={run.id}>{run.id === run.config.id ? 'Demo' : run.id.startsWith(run.config.id + '-') ? run.id.slice(run.config.id.length + 1) : run.id} · {run.passedCount}/{run.taskCount} · {run.config.label}</option>)}
       </select>
     </span>
   </label>;
@@ -247,11 +311,13 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
     <section aria-label="Suite metrics" className="metrics">
       {metricCards.map(({ key, label, icon, format }) => {
         const value = diff.metrics.delta[key];
-        const direction = value === 0 ? '' : (key === 'passAt1' ? value > 0 : value < 0) ? 'positive' : 'negative';
+        const direction = metricDirection(key, value);
+        const costPrecision = key === 'totalCost' ? costDigits(diff.metrics.a[key], diff.metrics.b[key]) : 0;
+        const display = (n: number, delta?: boolean) => costPrecision ? '$' + n.toFixed(costPrecision) : format(n, delta);
         return <article className="metric" key={key}>
           <div className="metric-name"><span className="metric-icon" aria-hidden="true">{icon}</span> {label}</div>
-          <div className="metric-value">{diff.tasks.length ? format(diff.metrics.b[key]) : '—'}</div>
-          <div className="metric-caption"><span className={direction}>{diff.tasks.length ? signed(value, format(Math.abs(value), true)) : '—'}</span><span>vs. Run A</span></div>
+          <div className="metric-value" title={diff.tasks.length ? 'Run A: ' + display(diff.metrics.a[key]) + ' · Run B: ' + display(diff.metrics.b[key]) : undefined}>{diff.tasks.length ? display(diff.metrics.b[key]) : '—'}</div>
+          <div className="metric-caption"><span className={'delta ' + direction}>{diff.tasks.length ? signed(value, display(Math.abs(value), true)) : '—'}</span><span>vs. Run A</span></div>
         </article>;
       })}
     </section>
@@ -265,7 +331,7 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
           {item.label}<span>{item.id === 'all' ? diff.tasks.length : diff.tasks.filter(task => task.outcome === item.id).length}</span>
         </button>)}
       </div>
-      {visible.length ? <div className="table-wrap">
+      {visible.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Task comparison table">
         <table>
           <thead><tr><th>Task</th><th>Outcome</th><th>Δ Tokens</th><th>Δ Latency</th><th>Δ Turns</th><th><span className="sr-only">Open trace</span></th></tr></thead>
           <tbody>{visible.map(item => <TaskRow key={item.taskId} item={item} open={openTask} />)}</tbody>
@@ -307,10 +373,10 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
         {turn.context.map((item, i) => <details key={i}><summary>{item.file} <span>{item.label}</span></summary><pre>{item.content}</pre></details>)}
       </div> : <p className="muted">No context retrieved on this turn.</p>}</section>
       <section><h4>Agent thought</h4><p>{turn.thought}</p></section>
-      <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre>{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>
+      <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre className="tool-args">{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>
       <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4><pre>{turn.output || '(no output)'}</pre></section>
-      {turn.diff && <section><h4>Unified file diff</h4><pre className="patch">{turn.diff.split('\n').map((line, index) =>
-        <span key={index} className={line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line + '\n'}</span>
+      {turn.diff && <section><h4>Unified file diff</h4><pre className="patch" tabIndex={0}>{turn.diff.replace(/\n$/, '').split('\n').map((line, index) =>
+        <span key={index} className={line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line || ' '}</span>
       )}</pre></section>}
     </div>}
   </article>;

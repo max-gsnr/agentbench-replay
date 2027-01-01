@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EvalRun, RunSummary } from '../types.js';
 
@@ -16,12 +16,29 @@ export async function readRun(path: string): Promise<EvalRun> {
   return value;
 }
 
-export async function writeRun(path: string, run: EvalRun) {
+function runExists(path: string) {
+  return new Error('Recording already exists: ' + path + '. Use --force to overwrite it.');
+}
+
+export async function requireUnusedRunPath(path: string) {
+  try { await lstat(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  throw runExists(path);
+}
+
+export async function writeRun(path: string, run: EvalRun, overwrite = false) {
   await mkdir(dirname(path), { recursive: true });
   const temp = path + '.' + randomUUID() + '.tmp';
   try {
     await writeFile(temp, JSON.stringify(run, null, 2) + '\n', { flag: 'wx' });
-    await rename(temp, path);
+    if (overwrite) await rename(temp, path);
+    else await link(temp, path);
+  } catch (error) {
+    if (!overwrite && (error as NodeJS.ErrnoException).code === 'EEXIST') throw runExists(path);
+    throw error;
   } finally {
     await rm(temp, { force: true });
   }
@@ -51,7 +68,10 @@ export class RunStore {
     for (const name of names.filter(name => name.endsWith('.json'))) {
       let run: EvalRun | undefined;
       try { run = await this.get(name.slice(0, -5)); } catch { continue; }
-      if (run) summaries.push({ id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length });
+      if (run) summaries.push({
+        id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
+        passedCount: run.tasks.filter(task => task?.passed === true).length,
+      });
     }
     return summaries.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   }

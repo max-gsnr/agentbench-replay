@@ -2,13 +2,13 @@ import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { diffRuns } from '../harness/diff.js';
 import { isConfig, runEval } from '../harness/runner.js';
-import { readRun, RunStore, validRunId, writeRun } from '../harness/store.js';
+import { readRun, requireUnusedRunPath, RunStore, validRunId, writeRun } from '../harness/store.js';
 import { createApp } from '../server/index.js';
 import { suite } from '../tasks/suite.js';
 
 const usage = [
   'agentbench-replay list-tasks',
-  'agentbench-replay run --config <baseline-grep-v1|ast-lsp-v2|openai-compatible> [--task <id>] [--out <path>] [--trust-provider-code]',
+  'agentbench-replay run --config <baseline-grep-v1|ast-lsp-v2|openai-compatible> [--task <id>] [--out <path> [--force]] [--trust-provider-code]',
   'agentbench-replay diff <runA.json> <runB.json>',
   'agentbench-replay serve [--port 4173]',
 ].join('\n');
@@ -21,17 +21,22 @@ async function main(command: string | undefined, args: string[]) {
       break;
     case 'run': {
       const { values } = parseArgs({ args, options: {
-        config: { type: 'string' }, task: { type: 'string' }, out: { type: 'string' }, 'trust-provider-code': { type: 'boolean' },
+        config: { type: 'string' }, task: { type: 'string' }, out: { type: 'string' },
+        force: { type: 'boolean' }, 'trust-provider-code': { type: 'boolean' },
       } });
       if (!isConfig(values.config)) throw new Error('Unknown or missing --config\n' + usage);
+      if (values.task !== undefined && !values.task.trim()) throw new Error('--task requires a non-empty task ID');
+      if (values.out !== undefined && !values.out.trim()) throw new Error('--out requires a non-empty path');
+      if (values.force && values.out === undefined) throw new Error('--force requires --out');
+      if (values.out !== undefined && !values.force) await requireUnusedRunPath(values.out);
       const name = values.out && basename(values.out, '.json');
       const result = await runEval(values.config, {
-        taskIds: values.task ? [values.task] : undefined,
+        taskIds: values.task === undefined ? undefined : [values.task],
         id: name && validRunId(name) ? name : undefined,
         trustProviderCode: values['trust-provider-code'],
       });
       const path = values.out ?? resolve('runs', result.id + '.json');
-      if (values.out) await writeRun(path, result);
+      if (values.out !== undefined) await writeRun(path, result, values.force);
       else await new RunStore(resolve('runs')).save(result);
       console.log(result.tasks.filter(task => task.passed).length + '/' + result.tasks.length + ' passed · ' + path);
       break;

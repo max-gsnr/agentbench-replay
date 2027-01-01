@@ -12,7 +12,7 @@
     "cli": "tsx src/cli/index.ts",
     "serve": "npm run build && node dist/cli/index.js serve",
     "dev": "npm run serve",
-    "generate-runs": "npm run cli -- run --config baseline-grep-v1 --out runs/baseline-grep-v1.json && npm run cli -- run --config ast-lsp-v2 --out runs/ast-lsp-v2.json"
+    "generate-runs": "npm run cli -- run --config baseline-grep-v1 --out runs/baseline-grep-v1.json --force && npm run cli -- run --config ast-lsp-v2 --out runs/ast-lsp-v2.json --force"
   },
   "dependencies": {
     "diff": "^8.0.4",

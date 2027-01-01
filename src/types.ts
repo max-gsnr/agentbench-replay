@@ -45,6 +45,7 @@ export interface RunSummary {
   config: AgentConfig;
   createdAt: string;
   taskCount: number;
+  passedCount: number;
 }
 export type Outcome = 'improved' | 'regressed' | 'both_passed' | 'both_failed';
 export interface Metrics {

@@ -57,6 +57,8 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   const summary = await (await get('/api/runs')).json();
   assert.equal(summary.length, 2);
   assert.equal(summary[0].taskCount, 1);
+  assert.equal(summary.find((run: { id: string }) => run.id === a.id).passedCount, 1);
+  assert.equal(summary.find((run: { id: string }) => run.id === b.id).passedCount, 0);
   assert.deepEqual(await (await get('/api/runs/' + b.id)).json(), b);
   assert.deepEqual(JSON.parse(await readFile(join(folder, 'runs', a.id + '.json'), 'utf8')), a);
   const diff = await (await get('/api/diff?a=' + a.id + '&b=' + b.id)).json();
