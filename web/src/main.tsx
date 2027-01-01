@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
-import { turnUnverifiedReasons, validContextItem } from '../../src/harness/diff';
+import { recordedTurns, turnUnverifiedReasons, validContextItem, validTurn } from '../../src/harness/diff';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
@@ -138,9 +138,11 @@ function App() {
   const active = comparison?.diff.a === a && comparison.diff.b === b ? comparison : undefined;
   const diff = active?.diff;
   const task = diff?.tasks.find(item => item.taskId === taskId) ?? diff?.tasks[0];
-  const left = active?.left.tasks.find(item => item.taskId === task?.taskId);
-  const right = active?.right.tasks.find(item => item.taskId === task?.taskId);
-  const max = Math.max(left?.turns.length ?? 0, right?.turns.length ?? 0);
+  const left = active?.left.tasks.find(item => item?.taskId === task?.taskId);
+  const right = active?.right.tasks.find(item => item?.taskId === task?.taskId);
+  const leftTurns = recordedTurns(left);
+  const rightTurns = recordedTurns(right);
+  const max = Math.max(leftTurns?.length ?? 0, rightTurns?.length ?? 0);
   const step = max ? Math.min(stepIndex, max) : 1;
   const selected = target === 'A' ? selectedA : selectedB;
   const config = rerunConfig(selected?.config.id, loaded && !refreshError && !a && !b && !runs.length);
@@ -333,8 +335,9 @@ function App() {
               <input className="scrubber" aria-label="Scrub trace turns" type="range" min={1} max={max} value={step} onChange={event => seek(Number(event.target.value))} />
               <div className="turns">
                 {Array.from({ length: max }, (_, index) => {
-                  const l = left?.turns[index];
-                  const r = right?.turns[index];
+                  const leftTurn = leftTurns?.[index], rightTurn = rightTurns?.[index];
+                  const l = validTurn(leftTurn) ? leftTurn : undefined;
+                  const r = validTurn(rightTurn) ? rightTurn : undefined;
                   const state = [l, r].some(turn => turn && turn.exitCode !== 0) ? 'bad' : [l, r].some(turn => turn?.testStatus === 'passed') ? 'good' : [l, r].some(turn => turn?.diff) ? 'edit' : '';
                   const label = 'Run A: ' + (l ? toolLabels[l.tool.name] : 'No turn') + ' / Run B: ' + (r ? toolLabels[r.tool.name] : 'No turn');
                   const short = [...new Set([l, r].flatMap(turn => turn ? [toolShort[turn.tool.name]] : []))].join(' / ');
@@ -345,7 +348,8 @@ function App() {
                 })}
               </div>
               <div className="turn-legend" aria-label="Timeline legend">{turnLegend.map(({ state, label }) => <span key={state} className={state}>{label}</span>)}</div>
-            </section> : <p className="empty">No steps were recorded for this task.</p>}
+            </section> : <p className="empty">{task.comparison === 'unverified'
+              ? 'Recorded turns are missing or invalid.' : 'No steps were recorded for this task.'}</p>}
             {!!max && <div className="inspectors">
               <Inspector side="A" title={active?.left.config.label ?? ''} trace={left} step={step} />
               <Inspector side="B" title={active?.right.config.label ?? ''} trace={right} step={step} />
@@ -438,8 +442,10 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
 }
 
 function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number }) {
-  const turns = trace?.turns.slice(0, step) ?? [];
-  const turn = trace?.turns[step - 1];
+  const recorded = recordedTurns(trace);
+  const turns = recorded?.slice(0, step).filter(validTurn) ?? [];
+  const candidate = recorded?.[step - 1];
+  const turn = validTurn(candidate) ? candidate : undefined;
   const unverified = turn ? turnUnverifiedReasons(turn) : [];
   const context = Array.isArray(turn?.context) ? turn.context.filter(validContextItem) : [];
   const patch = turn?.diff;
@@ -458,7 +464,8 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <span>{turn ? <><b>+{turn.latencyMs} ms</b> ({totalLatency} ms total)</> : <>{totalLatency} ms total</>}</span>
       <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
     </div>
-    {!turn ? <p className="missing-turn">This run has no turn at this step.</p> : <div className="turn-detail">
+    {!turn ? <p className="missing-turn">{trace && (!recorded || step <= recorded.length)
+      ? 'Unverified: missing or invalid recorded turn.' : 'This run has no turn at this step.'}</p> : <div className="turn-detail">
       <section><h4>Retrieved context</h4>{context.length ? <div className="context">
         {context.map((item, i) => <details key={i}><summary>{item.file} <span>{item.label}</span></summary><pre>{item.content}</pre></details>)}
       </div> : <p className="muted">No context retrieved on this turn.</p>}</section>
@@ -467,7 +474,7 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4>
         {!!unverified.length && <p>Unverified: {unverified.join('; ')}</p>}
         <pre>{turn.output || '(no output)'}</pre>
-        {turn.testOutput?.authored && <details><summary>Assertion message as received</summary><pre>{turn.testOutput.authored}</pre></details>}
+        {typeof turn.testOutput?.authored === 'string' && turn.testOutput.authored && <details><summary>Assertion message as received</summary><pre>{turn.testOutput.authored}</pre></details>}
       </section>
       {patch && <section><h4>Unified file diff</h4><pre className="patch" tabIndex={0}>{patchLines?.map((line, index) =>
         <span key={index} className={line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line || ' '}</span>
