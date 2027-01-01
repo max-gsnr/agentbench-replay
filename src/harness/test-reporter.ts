@@ -1,38 +1,79 @@
+import { AssertionError } from 'node:assert';
 import { sep } from 'node:path';
 import { tap, type TestEvent } from 'node:test/reporters';
 import { pathToFileURL } from 'node:url';
-import { types } from 'node:util';
+import { inspect, types } from 'node:util';
 
 type Summary = Extract<TestEvent, { type: 'test:summary' }>['data'];
 
 // The same module is embedded in loader-free workers and permission-limited children.
 const implementation = String.raw`
-function withoutStack(error, workspace) {
-  const missingModule = workspace && error.code === 'ERR_MODULE_NOT_FOUND';
-  const prefix = missingModule && workspace + sep;
-  const clean = Object.assign(new Error(error.message), error);
-  delete clean.stack;
-  if (missingModule) {
-    clean.message = error.message.replaceAll(prefix, '<workspace>' + sep);
-    const urlPrefix = pathToFileURL(prefix).href;
-    if (typeof clean.url === 'string' && clean.url.startsWith(urlPrefix)) {
-      clean.url = 'file://<workspace>/' + clean.url.slice(urlPrefix.length);
+function normalizeError(error, workspace) {
+  const seen = new WeakMap();
+  const assertions = [];
+  const clone = value => {
+    if (value === null || typeof value !== 'object') return value;
+    const isError = types.isNativeError(value);
+    if (seen.has(value)) return seen.get(value);
+    const map = types.isMap(value), set = types.isSet(value);
+    const proto = Object.getPrototypeOf(value);
+    const array = Array.isArray(value);
+    if (!isError && !map && !set && !array && proto !== null &&
+        Object.prototype.toString.call(value) !== '[object Object]') return value;
+    const copy = isError ? new Error() : map ? new Map() : set ? new Set() : array ? [] : Object.create(proto);
+    if (isError) {
+      delete copy.stack;
+      Object.setPrototypeOf(copy, proto);
     }
-  }
-  for (const key of ['name', 'code', 'actual', 'expected', 'operator', 'failureType', 'cause']) {
-    if (key in error) {
-      const value = error[key];
-      Object.defineProperty(clean, key, { value, enumerable: Object.prototype.propertyIsEnumerable.call(error, key),
-        writable: true, configurable: true });
+    seen.set(value, copy);
+    if (map) for (const [key, entry] of Map.prototype.entries.call(value)) Map.prototype.set.call(copy, clone(key), clone(entry));
+    if (set) for (const entry of Set.prototype.values.call(value)) Set.prototype.add.call(copy, clone(entry));
+    const missingModule = isError && workspace && value.code === 'ERR_MODULE_NOT_FOUND';
+    for (const key of Reflect.ownKeys(value)) {
+      if (isError && key === 'stack') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if ('value' in descriptor) {
+        descriptor.value = clone(descriptor.value);
+        if (missingModule && typeof descriptor.value === 'string') {
+          const prefix = workspace + sep;
+          if (key === 'message') descriptor.value = descriptor.value.replaceAll(prefix, '<workspace>' + sep);
+          if (key === 'url') {
+            const url = pathToFileURL(prefix).href;
+            if (descriptor.value.startsWith(url)) descriptor.value = 'file://<workspace>/' + descriptor.value.slice(url.length);
+          }
+        }
+      }
+      Object.defineProperty(copy, key, descriptor);
     }
+    if (isError && value.code === 'ERR_ASSERTION') assertions.push([value, copy]);
+    return copy;
+  };
+  const clean = clone(error);
+  const inspectValue = value => inspect(value, { colors: false, customInspect: false, depth: Infinity });
+  for (const [original, copy] of assertions) {
+    if (!('actual' in copy && 'expected' in copy)) continue;
+    if (!((typeof copy.actual === 'object' && copy.actual !== null) ||
+          (typeof copy.expected === 'object' && copy.expected !== null))) continue;
+    if (inspectValue(original.actual) === inspectValue(copy.actual) &&
+        inspectValue(original.expected) === inspectValue(copy.expected)) continue;
+    const options = { actual: copy.actual, expected: copy.expected, operator: copy.operator, diff: copy.diff };
+    let message;
+    if (!original.generatedMessage) {
+      const marker = '__agentbench_assertion_message__';
+      const template = new AssertionError({
+        ...options, actual: original.actual, expected: original.expected, message: marker,
+      }).message;
+      const suffix = template.startsWith(marker) ? template.slice(marker.length) : '';
+      message = suffix && original.message.endsWith(suffix) ? original.message.slice(0, -suffix.length) : original.message;
+    }
+    Object.defineProperty(copy, 'message', { value: new AssertionError({ ...options, message }).message });
   }
-  if (types.isNativeError(clean.cause)) clean.cause = withoutStack(clean.cause, workspace);
   return clean;
 }
 
 function escapeTap(text) {
-  return text.replace(/[\b\f\t\n\r\v]/g, char => JSON.stringify(char).slice(1, -1))
-    .replaceAll('\\', '\\\\').replaceAll('#', '\\#');
+  return text.replace(/[\\#\b\f\t\n\r\v]/g, char =>
+    char === '#' ? '\\#' : JSON.stringify(char).slice(1, -1));
 }
 
 async function* renderTests(source, reportSummary, log, workspace) {
@@ -62,8 +103,8 @@ async function* renderTests(source, reportSummary, log, workspace) {
     }
     for (const message of rootDiagnostics) yield '# ' + escapeTap(message) + '\n';
     rootDiagnostics = [];
-    if (type === 'test:pass') {
-      let line = '    '.repeat(data.nesting) + 'ok ' + data.testNumber;
+    if (type === 'test:pass' || type === 'test:fail') {
+      let line = '    '.repeat(data.nesting) + (type === 'test:pass' ? 'ok ' : 'not ok ') + data.testNumber;
       if (data.name) line += ' - ' + escapeTap(data.name);
       for (const [key, label] of [['skip', 'SKIP'], ['todo', 'TODO'], ['expectFailure', 'EXPECTED FAILURE']]) {
         if (data[key] === undefined) continue;
@@ -72,17 +113,28 @@ async function* renderTests(source, reportSummary, log, workspace) {
         break;
       }
       yield line + '\n';
+      if (type === 'test:fail') {
+        const error = normalizeError(data.details.error, workspace);
+        const record = { type, data: { ...data, file: undefined, details: { error } } };
+        let index = 0;
+        for await (const chunk of tap([record])) if (index++ >= 2) yield chunk;
+        const cause = error.cause;
+        const details = error.code === 'ERR_TEST_FAILURE' && types.isNativeError(cause) ? cause : error;
+        if (Reflect.ownKeys(details).some(key => ![
+          'message', 'name', 'code', 'actual', 'expected', 'operator', 'generatedMessage', 'failureType', 'url', 'diff',
+        ].includes(key))) {
+          yield '    '.repeat(data.nesting) + '# ' + escapeTap(inspect(details, {
+            customInspect: false, colors: false, depth: Infinity, maxArrayLength: null, maxStringLength: null,
+          })) + '\n';
+        }
+      }
     } else if (type === 'test:plan') {
       yield '    '.repeat(data.nesting) + '1..' + data.count + '\n';
     } else if (type === 'test:diagnostic' || type === 'test:log') {
       yield '    '.repeat(data.nesting) + '# ' + escapeTap(data.message) + '\n';
-    } else if (type === 'test:fail' || type === 'test:coverage') {
-      // Keep Node's assertion-value and coverage formatting, using only reporter events.
-      const record = type === 'test:fail'
-        ? { type, data: { ...data, file: undefined, details: { error: withoutStack(data.details.error, workspace) } } }
-        : event;
+    } else if (type === 'test:coverage') {
       let header = true;
-      for await (const chunk of tap([record])) {
+      for await (const chunk of tap([event])) {
         if (!header) yield chunk;
         header = false;
       }
@@ -93,14 +145,15 @@ async function* renderTests(source, reportSummary, log, workspace) {
 `;
 
 export const reporterSource = `
+  import { AssertionError } from 'node:assert';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
   import { pathToFileURL } from 'node:url';
-  import { types } from 'node:util';
+  import { inspect, types } from 'node:util';
 ` + implementation;
 
-export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL',
-  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL) as (
+export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'AssertionError', 'inspect',
+  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, AssertionError, inspect) as (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
   log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string,
 ) => AsyncIterable<string>;

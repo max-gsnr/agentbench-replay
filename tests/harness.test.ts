@@ -301,6 +301,86 @@ test('structured replay normalizes missing import paths but retains the missing 
   assert.equal(diffRuns(base, changed).tasks[0].firstDivergence, 1);
 });
 
+test('structured replay preserves typed escapes, raw stream bytes and nested error meaning', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const [task] = run.tasks;
+  const turn = { ...task.turns.at(-1)!, step: 1 };
+  const record = async (body: string, offset = '') => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+      'main.test.mjs': offset + "import test from 'node:test'; import assert from 'node:assert/strict';\n" + body,
+    } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.ok(result.testOutput);
+      return { ...run, tasks: [{ ...task, turns: [{ ...turn, ...result }] }] };
+    } finally { await workspace.close(); }
+  };
+  const compare = (a: Awaited<ReturnType<typeof record>>, b: Awaited<ReturnType<typeof record>>) =>
+    diffRuns(a, b).tasks[0].firstDivergence;
+  for (const asTest of [
+    (value: string) => `test(${JSON.stringify(value)}, () => {});`,
+    (value: string) => `test(${JSON.stringify(value)}, () => { throw Error('failure'); });`,
+    (value: string) => `test('diagnostic', t => t.diagnostic(${JSON.stringify(value)}));`,
+  ]) {
+    const [a, b] = await Promise.all([record(asTest('a\nb')), record(asTest('a\\nb'))]);
+    assert.equal(compare(a, b), 1);
+  }
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const write = (bytes: number[]) => `test('bytes', () => process.${stream}.write(Buffer.from(${JSON.stringify(bytes)})));`;
+    const [a, b, repeat, valid] = await Promise.all([
+      record(write([128])), record(write([129])), record(write([128])), record(write([239, 191, 189])),
+    ]);
+    assert.equal(a.tasks[0].turns[0].testOutput?.[stream], '�');
+    assert.equal(a.tasks[0].turns[0].output, b.tasks[0].turns[0].output);
+    assert.equal(compare(a, b), 1);
+    assert.equal(compare(a, repeat), null);
+    assert.equal(compare(a, valid), 1);
+  }
+  const order = (reverse: boolean) => `test('order', () => {
+    ${reverse ? "process.stderr.write('err'); process.stdout.write('out');" :
+    "process.stdout.write('out'); process.stderr.write('err');"}
+  });`;
+  const [stdoutFirst, stderrFirst] = await Promise.all([record(order(false)), record(order(true))]);
+  assert.equal(stdoutFirst.tasks[0].turns[0].testOutput?.stdout, 'out');
+  assert.equal(stdoutFirst.tasks[0].turns[0].testOutput?.stderr, 'err');
+  assert.equal(compare(stdoutFirst, stderrFirst), null);
+  const shapes = [
+    '({ error: leaf })', '[{ errors: [leaf] }]', 'new Map([[leaf, new Set([leaf])]])',
+    'new AggregateError([leaf], "outer", { cause: leaf })',
+    'Object.assign(new Error("outer", { cause: leaf }), { payload: [leaf] })',
+  ];
+  for (const [i, shape] of shapes.entries()) {
+    const body = (message: string, title = 'custom assertion') => `test('nested', () => {
+      const leaf = new Error(${JSON.stringify(message)});
+      const value = ${shape};
+      if (${i % 2 === 1}) leaf.cause = value;
+      assert.deepEqual({ value }, { value: 'different' }${i % 2 === 1 ? ', ' + JSON.stringify(title) : ''});
+    });`;
+    const [a, b, changed] = await Promise.all([
+      record(body('leaf sentinel')), record(body('leaf sentinel'), '\n\n\n'), record(body('changed leaf')),
+    ]);
+    const turn = a.tasks[0].turns[0];
+    assert.equal(turn.testStatus, 'failed', shape);
+    assert.match(turn.output, /leaf sentinel/, shape);
+    assert.doesNotMatch(turn.output, /agentbench-.*main\.test\.mjs/, shape);
+    assert.equal(compare(a, b), null, shape);
+    assert.equal(compare(a, changed), 1, shape);
+    if (i % 2 === 1) assert.equal(compare(a, await record(body('leaf sentinel', 'changed title'))), 1, shape);
+  }
+  const thrown = (message: string) => `test('throws', () => {
+    const leaf = Error(${JSON.stringify(message)});
+    const root = new AggregateError([leaf], 'outer failure', { cause: leaf });
+    leaf.cause = root;
+    throw root;
+  });`;
+  const [a, b, changed] = await Promise.all([
+    record(thrown('leaf sentinel')), record(thrown('leaf sentinel'), '\n\n\n'), record(thrown('other leaf')),
+  ]);
+  assert.match(a.tasks[0].turns[0].output, /leaf sentinel/);
+  assert.equal(compare(a, b), null);
+  assert.equal(compare(a, changed), 1);
+});
+
 test('legacy replay rechecks the raw value of a frozen output getter', async () => {
   const run = await readRun('runs/ast-lsp-v2.json');
   const task = run.tasks.find(({ passed }) => !passed)!;
