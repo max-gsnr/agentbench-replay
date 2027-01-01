@@ -117,6 +117,28 @@ try {
     const workspace = await Workspace.create(fixture);
     await workspace.close();
   });
+  const hostFixture = suite.find(task => task.id === 'ast-import-resolver')!;
+  const hostWorkspace = await Workspace.create(hostFixture, true);
+  try {
+    for (const edit of scriptedEdit(hostFixture.id, b).edits) {
+      assert.equal((await hostWorkspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
+    }
+    await measure('host-realm fixture test', 11, 1, async () => {
+      assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
+    });
+    const previous = process.env.AGENTBENCH_SUBPROCESS_TESTS;
+    try {
+      process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
+      await measure('host-realm fixture test (native reference)', 11, 1, async () => {
+        assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
+      });
+    } finally {
+      if (previous === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+      else process.env.AGENTBENCH_SUBPROCESS_TESTS = previous;
+    }
+  } finally {
+    await hostWorkspace.close();
+  }
   await measure('fixture translation + V8 compilation', 11, 100, () => compileFixture(after, 'main.mjs'));
   await measure('patch generation', 11, 100, () => createTwoFilesPatch('a/main.mjs', 'b/main.mjs', before, after, '', ''));
   await measure('HTTP empty favicon round trip', 11, 20, async () => {
@@ -128,6 +150,7 @@ try {
     node: process.version,
     parallelism: availableParallelism(),
     subprocessOnly: process.env.AGENTBENCH_SUBPROCESS_TESTS === '1',
+    coldTestWorkers: process.env.AGENTBENCH_COLD_TEST_WORKERS === '1',
     results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
       ...timings, ...(baseline[name] ? { baselineMedianMs: baseline[name], speedup: baseline[name] / timings.medianMs } : {}),
       ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], iteration2Speedup: iteration1[name] / timings.medianMs } : {}),
