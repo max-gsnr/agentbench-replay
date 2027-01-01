@@ -21,6 +21,8 @@ function average(total: Metrics, size: number) {
 }
 
 const legacyTestOutput = new WeakMap<TraceTurn, { raw: string; normalized: string }>();
+const immutableTurns = new WeakMap<unknown[], RecordedTurn[]>();
+const immutableRuns = new WeakSet<EvalRun>();
 
 function normalizedTestOutput(turn: TraceTurn, raw: string) {
   const cached = legacyTestOutput.get(turn);
@@ -56,6 +58,17 @@ function validContext(value: unknown): value is TraceTurn['context'] {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) if (!validContextItem(value[i])) return false;
   return true;
+}
+
+function consistentGrepOutput(context: TraceTurn['context'], output: string) {
+  if (!context.length) return output === 'No matches';
+  let offset = 0;
+  for (const { file, label, content } of context) {
+    const line = (offset ? '\n' : '') + file + ':' + label + ': ' + content.trim();
+    if (!output.startsWith(line, offset)) return false;
+    offset += line.length;
+  }
+  return offset === output.length;
 }
 
 const toolNames = new Set(['list_files', 'read_file', 'grep_search', 'ast_chunk_search', 'lsp_diagnostics', 'apply_edit', 'run_tests']);
@@ -99,14 +112,15 @@ function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   return leftRaw === rightRaw || normalizedTestOutput(left, leftRaw) === normalizedTestOutput(right, rightRaw);
 }
 
-function sameTurn(left: TraceTurn, right: TraceTurn) {
+function sameTurn(left: TraceTurn, right: TraceTurn, leftRecord?: ValidRecordedTurn, rightRecord?: ValidRecordedTurn) {
   if (left.tool.name !== right.tool.name || left.exitCode !== right.exitCode ||
       left.diff !== right.diff || left.testStatus !== right.testStatus) return false;
-  const args = Object.keys(left.tool.args);
-  if (args.length !== Object.keys(right.tool.args).length ||
+  const args = leftRecord?.args ?? Object.keys(left.tool.args);
+  if (args.length !== (rightRecord?.args ?? Object.keys(right.tool.args)).length ||
       args.some(key => !Object.hasOwn(right.tool.args, key) || left.tool.args[key] !== right.tool.args[key])) return false;
   const a = left.context, b = right.context;
-  if (validContext(a) && validContext(b) && (a.length !== b.length || a.some(({ file, label, content }, i) =>
+  if ((leftRecord?.context ?? validContext(a)) && (rightRecord?.context ?? validContext(b)) &&
+    (a.length !== b.length || a.some(({ file, label, content }, i) =>
     file !== b[i].file || label !== b[i].label || content !== b[i].content))) return false;
   return left.tool.name === 'run_tests' ? sameTestOutput(left, right) :
     left.output === right.output && sameOptionalStrings(left.outputSegments, right.outputSegments);
@@ -116,15 +130,21 @@ export function turnUnverifiedReasons(turn: unknown): string[] {
   return validTurn(turn) ? captureUnverifiedReasons(turn) : ['missing or invalid recorded turn'];
 }
 
-function captureUnverifiedReasons(turn: TraceTurn): string[] {
+function captureUnverifiedReasons(turn: TraceTurn, contextValid = validContext(turn.context)): string[] {
   const result = validStrings(turn.unverifiedReasons) ? [...turn.unverifiedReasons] :
     turn.unverifiedReasons === undefined ? [] : ['invalid tool completeness metadata'];
-  if (!validContext(turn.context)) result.push('missing or invalid retrieved context');
+  if (!contextValid) result.push('missing or invalid retrieved context');
   else if (turn.exitCode === 0 && !turn.context.length &&
       (turn.tool.name === 'read_file' ||
        turn.tool.name === 'grep_search' && turn.output !== 'No matches' ||
        turn.tool.name === 'ast_chunk_search' && turn.output !== 'No matching declarations')) {
     result.push('retrieved context is missing from a successful retrieval');
+  } else if (turn.exitCode === 0 && (
+    turn.tool.name === 'read_file' && (turn.context.length !== 1 ||
+      turn.context[0].file !== turn.tool.args.file || turn.context[0].label !== 'full file' ||
+      turn.context[0].content !== turn.output) ||
+    turn.tool.name === 'grep_search' && !consistentGrepOutput(turn.context, turn.output))) {
+    result.push('retrieved context does not match recorded output');
   }
   if (turn.tool.name === 'apply_edit' && turn.exitCode === 0 && !turn.diff) result.push('missing edit patch');
   if (turn.tool.name === 'lsp_diagnostics' && turn.exitCode !== 0 &&
@@ -155,22 +175,60 @@ function captureUnverifiedReasons(turn: TraceTurn): string[] {
   return result;
 }
 
-function compareTurns(leftTurns: unknown[] | undefined, rightTurns: unknown[] | undefined) {
+type ValidRecordedTurn = { context: boolean; args: string[]; unverified: boolean };
+type RecordedTurn = ValidRecordedTurn | null;
+
+function validRecordedTurn(turn: unknown, recorded: RecordedTurn | undefined): turn is TraceTurn {
+  return recorded === undefined ? validTurn(turn) : recorded !== null;
+}
+
+// Only call with a recording produced by JSON.parse, before returning it to callers.
+export function freezeLoadedRecording(run: EvalRun): EvalRun {
+  const pending: object[] = [run];
+  while (pending.length) {
+    const value = pending.pop()!;
+    for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
+    Object.freeze(value);
+  }
+  immutableRuns.add(run);
+  return run;
+}
+
+function validateImmutableTurns(turns: unknown[] | undefined, run: EvalRun) {
+  if (!turns || !immutableRuns.has(run)) return;
+  let cached = immutableTurns.get(turns);
+  if (!cached) {
+    cached = turns.map((turn): RecordedTurn => {
+      if (!validTurn(turn)) return null;
+      const context = validContext(turn.context);
+      return { context, args: Object.keys(turn.tool.args),
+        unverified: captureUnverifiedReasons(turn, context).length !== 0 };
+    });
+    immutableTurns.set(turns, cached);
+  }
+  return cached;
+}
+
+function compareTurns(leftTurns: unknown[] | undefined, rightTurns: unknown[] | undefined,
+  leftRecords?: RecordedTurn[], rightRecords?: RecordedTurn[]) {
   let firstDivergence: number | null = null;
   let firstUnverified: number | null = leftTurns && rightTurns ? null : 1;
   const a = leftTurns ?? [], b = rightTurns ?? [];
   for (let index = 0; index < Math.max(a.length, b.length); index++) {
     const left = a[index];
     const right = b[index];
-    const leftValid = validTurn(left), rightValid = validTurn(right);
+    const l = leftRecords?.[index], r = rightRecords?.[index];
+    const leftValid = validRecordedTurn(left, l), rightValid = validRecordedTurn(right, r);
     if ((!leftValid && index < a.length) || (!rightValid && index < b.length)) {
       firstUnverified ??= index + 1;
       continue;
     }
-    if (leftValid && rightValid ? !sameTurn(left, right) :
+    if (leftValid && rightValid
+      ? !(left === right && l && !l.unverified) && !sameTurn(left, right, l ?? undefined, r ?? undefined) :
       !!leftTurns && !!rightTurns) firstDivergence ??= index + 1;
     if (firstUnverified === null &&
-        (leftValid && captureUnverifiedReasons(left).length || rightValid && left !== right && captureUnverifiedReasons(right).length)) {
+        (leftValid && (l ? l.unverified : captureUnverifiedReasons(left).length) ||
+         left !== right && rightValid && (r ? r.unverified : captureUnverifiedReasons(right).length))) {
       firstUnverified = index + 1;
     }
   }
@@ -193,7 +251,8 @@ export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
       : (compare.passed ? 'improved' : 'both_failed');
     const aTurns = recordedTurns(task), bTurns = recordedTurns(compare);
     tasks.push({
-      taskId: task.taskId, title: task.title, outcome, ...compareTurns(aTurns, bTurns),
+      taskId: task.taskId, title: task.title, outcome, ...compareTurns(aTurns, bTurns,
+        validateImmutableTurns(aTurns, a), validateImmutableTurns(bTurns, b)),
       delta: { tokens: compare.tokens - task.tokens, cost: compare.cost - task.cost,
         latencyMs: compare.latencyMs - task.latencyMs, turns: (bTurns?.length ?? 0) - (aTurns?.length ?? 0) },
     });

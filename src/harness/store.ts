@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/
 import { dirname, join } from 'node:path';
 import type { EvalRun, RunSummary } from '../types.js';
 import { FileCache } from '../file-cache.js';
+import { freezeLoadedRecording } from './diff.js';
 
 export function validRunId(id: string) {
   return /^[a-z0-9][a-z0-9-]{0,119}$/.test(id);
@@ -52,19 +53,9 @@ export async function writeRun(path: string, run: EvalRun, overwrite = false) {
   }
 }
 
-function freezeRecording(run: EvalRun): EvalRun {
-  const pending: object[] = [run];
-  while (pending.length) {
-    const value = pending.pop()!;
-    for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
-    Object.freeze(value);
-  }
-  return run;
-}
-
 export class RunStore {
   private readonly cache = new FileCache(async path => {
-    const run = freezeRecording(await readRun(path));
+    const run = freezeLoadedRecording(await readRun(path));
     const summary: RunSummary = Object.freeze({
       id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
       passedCount: run.tasks.filter(task => task?.passed === true).length,

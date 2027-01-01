@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runFixture } from '../src/harness/fixture-vm.js';
-import { diffRuns } from '../src/harness/diff.js';
+import { diffRuns, freezeLoadedRecording } from '../src/harness/diff.js';
 import { decodeAction } from '../src/harness/providers.js';
 import { runEval, runScriptedPair } from '../src/harness/runner.js';
 import { readRun } from '../src/harness/store.js';
@@ -882,6 +882,19 @@ test('prototype-erased built-ins do not certify equality of hidden payloads', as
   }
   const ordinary = 'throw Error("outer", {cause: {field: 1}});';
   assert.equal((await compareNativeFailures(ordinary, ordinary)).comparison.comparison, 'equal');
+  for (const construct of [
+    '(() => { const x = new FormData(); x.set("k", String(n)); return x; })()',
+    'new Request("https://example.test/" + n)',
+    'new Response(null, {status: 200 + n})',
+    'new WebAssembly.Memory({initial: n + 1})',
+    'new Intl.Segmenter().segment(String(n))',
+    'process.getBuiltinModule("node:vm").runInNewContext("new Intl.Segmenter().segment(String(" + n + "))")',
+  ]) {
+    const body = (n: number) => `const n = ${n}, value = ${construct};
+      value.label = 'fixed'; Object.setPrototypeOf(value, Object.prototype);
+      throw Error('outer', {cause: value});`;
+    assert.equal((await compareNativeFailures(body(0), body(1))).comparison.comparison, 'unverified', construct);
+  }
 });
 
 test('partial test recordings and malformed retrieved context cannot verify equality', async () => {
@@ -953,6 +966,32 @@ test('malformed turn slots and missing tool fields do not certify replay equalit
   const last = task.turns.at(-1)!;
   const malformedCapture = wrap([{ ...last, testOutput: { ...last.testOutput!, stdoutBytes: 0 } }]);
   assert.equal(diffRuns(malformedCapture, malformedCapture).tasks[0].comparison, 'unverified');
+});
+
+test('recorded retrieval output and context must agree, including across cached comparisons', async () => {
+  const run = await runEval('baseline-grep-v1', { taskIds: ['lru-ttl-cache'] });
+  const task = run.tasks[0];
+  const wrap = (turn: typeof task.turns[number]) => ({ ...run, tasks: [{ ...task, turns: [turn] }] });
+  const read = task.turns.find(turn => turn.tool.name === 'read_file')!;
+  const grep = task.turns.find(turn => turn.tool.name === 'grep_search')!;
+  assert.ok(read.output && grep.context.length > 1);
+  const empty = wrap({ ...read, output: '', context: [{ ...read.context[0], content: '' }] });
+  assert.equal(diffRuns(empty, empty).tasks[0].comparison, 'equal');
+  for (const [turn, context] of [[read, [{ ...read.context[0], content: '' }]], [grep, grep.context.slice(1)]] as const) {
+    const full = freezeLoadedRecording(structuredClone(wrap(turn)));
+    const partial = freezeLoadedRecording(structuredClone(wrap({ ...turn, context })));
+    assert.equal(diffRuns(full, full).tasks[0].comparison, 'equal');
+    for (const [a, b] of [[partial, partial], [partial, full], [full, partial], [partial, full]]) {
+      const delta = diffRuns(a, b).tasks[0];
+      assert.equal(delta.comparison, 'unverified');
+      assert.equal(delta.firstUnverified, 1);
+    }
+    const mutable = wrap({ ...turn, context: structuredClone(turn.context) });
+    Object.freeze(mutable);
+    assert.equal(diffRuns(mutable, mutable).tasks[0].comparison, 'equal');
+    mutable.tasks[0].turns[0].context = context;
+    assert.equal(diffRuns(mutable, mutable).tasks[0].comparison, 'unverified');
+  }
 });
 
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {

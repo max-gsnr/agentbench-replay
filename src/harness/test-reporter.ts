@@ -39,14 +39,24 @@ function captureHeadersProbe() {
   headersInspect ??= Function.prototype.call.bind(Headers.prototype[inspect.custom]);
 }
 const clone = structuredClone;
+function cloneableOwnData(value, keys) {
+  for (const key of keys) {
+    if (typeof key !== 'string') continue;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable) continue;
+    if (!Object.hasOwn(descriptor, 'value')) return false;
+    const field = descriptor.value;
+    if (field !== null && (typeof field === 'object' || typeof field === 'function' || typeof field === 'symbol')) return false;
+  }
+  return true;
+}
 function unsupportedBrand(value, keys) {
   if (types.isBoxedPrimitive(value) || types.isPromise(value) || types.isAnyArrayBuffer(value) ||
       types.isArrayBufferView(value) || types.isWeakMap(value) || types.isWeakSet(value) ||
       types.isMapIterator(value) || types.isSetIterator(value) || types.isGeneratorObject(value) ||
       types.isArgumentsObject(value) || types.isModuleNamespaceObject(value) || types.isExternal(value) ||
       types.isKeyObject(value) || types.isCryptoKey(value)) return true;
-  // A keyless object has no authored own getters for the native clone to execute.
-  if (!keys.length) {
+  if (cloneableOwnData(value, keys)) {
     try {
       const copied = clone(value);
       if (!copied || Reflect.getPrototypeOf(copied) !== Object.prototype) return true;
