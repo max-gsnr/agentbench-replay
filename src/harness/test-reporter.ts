@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { sep } from 'node:path';
 import { tap, type TestEvent } from 'node:test/reporters';
 import { pathToFileURL } from 'node:url';
@@ -19,58 +20,114 @@ function describeFailure(error, workspace, nesting) {
   const fields = ['name', 'message', 'code', 'url', 'actual', 'expected', 'operator', 'generatedMessage', 'failureType', 'diff', 'cause', 'errors'];
   const isObject = value => value !== null && typeof value === 'object';
   const display = value => inspect(value, { colors: false, customInspect: false, depth: Infinity, breakLength: 80 });
+  const marker = (text, detail = true) => ({ '[Diagnostic]': text, ...(detail === true ? {} : { detail }) });
+  const keyName = key => typeof key === 'symbol' ? '[Symbol key] ' + String(key) :
+    key.startsWith('[') ? '[' + key : key;
+  const projectBranch = (item, depth, siblings) => {
+    const reserve = Math.min(remaining >> 1, siblings * 16);
+    remaining -= reserve;
+    const result = project(item, depth);
+    remaining += reserve;
+    return result;
+  };
   const project = (value, depth = 0) => {
-    if (--remaining < 0 || depth > 24) { derived++; return '[Diagnostic limit]'; }
-    if (value === unreadable) { derived++; return '[Unreadable property]'; }
-    if (typeof value === 'symbol') return String(value);
-    if (typeof value === 'function') return '[Function]';
-    if (!isObject(value)) return typeof value === 'string' && value.length > 8192 ? value.slice(0, 8192) + '…' : value;
-    if (types.isProxy(value)) { derived++; return '[Proxy not inspected]'; }
-    if (seen.has(value)) { derived++; return '[Reference #' + seen.get(value) + ']'; }
+    try { return projectValue(value, depth); }
+    catch { derived++; return marker('[Unreadable value]'); }
+  };
+  const projectValue = (value, depth) => {
+    if (--remaining < 0 || depth > 24) { derived++; return marker('[Diagnostic limit]'); }
+    if (value === unreadable) { derived++; return marker('[Unreadable property]'); }
+    if (typeof value === 'symbol') return marker('[Symbol value]', String(value));
+    if (typeof value === 'function') return marker('[Function]');
+    if (!isObject(value)) {
+      if (typeof value !== 'string' || value.length <= 8192) return value;
+      derived++;
+      return marker('[String truncated]', {
+        prefix: value.slice(0, 8192), length: value.length, digest: createHash('sha256').update(value, 'utf16le').digest('hex'),
+      });
+    }
+    if (types.isProxy(value)) { derived++; return marker('[Proxy not inspected]'); }
+    if (seen.has(value)) { derived++; return marker('[Reference #' + seen.get(value) + ']'); }
     seen.set(value, ++reference);
     const result = Object.create(null);
     const isError = types.isNativeError(value);
     const array = Array.isArray(value), map = types.isMap(value), set = types.isSet(value);
     const regexp = types.isRegExp(value), date = types.isDate(value);
-    const proto = safely(() => Reflect.getPrototypeOf(value), null);
-    const ctor = proto && read(proto, 'constructor');
-    const name = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name'), '') : '';
     const kind = array ? 'Array' : map ? 'Map' : set ? 'Set' : regexp ? 'RegExp' : date ? 'Date' : '';
+    const proto = kind && safely(() => Reflect.getPrototypeOf(value), null);
+    const ctor = proto && read(proto, 'constructor');
+    const label = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name')) : '';
+    const name = typeof label === 'string' ? label : '';
+    if (kind && (label !== name || ctor === unreadable)) result['[Constructor name]'] = marker('[Unreadable property]');
     if (isError || map || set || regexp || date || array && name && name !== 'Array') derived++;
     const entries = [];
     if (map || set) {
       const iterator = map ? Map.prototype.entries.call(value) : Set.prototype.values.call(value);
       for (const entry of iterator) {
-        if (remaining <= 0) { entries.push('[Diagnostic limit]'); break; }
+        if (remaining <= 0) { entries.push(marker('[Diagnostic limit]')); break; }
         entries.push(map ? [project(entry[0], depth + 1), project(entry[1], depth + 1)] : project(entry, depth + 1));
       }
     }
-    const keys = safely(() => Reflect.ownKeys(value), []);
+    const own = safely(() => Reflect.ownKeys(value));
+    const keys = own === unreadable ? [] : own;
+    if (own === unreadable) result['[Own properties]'] = marker('[Unreadable property]');
     const code = isError ? read(value, 'code') : undefined;
-    let regenerate = false;
+    let regenerate = false, visited = 0;
+    let deferred, assertions, message;
     for (const key of isError ? new Set([...fields, ...keys]) : keys) {
-      if (remaining <= 0) { result['[Diagnostic limit]'] = true; break; }
       if (isError && key === 'stack' || array && key === 'length') continue;
+      if (remaining <= 0 || ++visited > 512) { result['[Diagnostic limit]'] = true; derived++; break; }
       const item = key === 'code' && isError ? code : read(value, key);
       if (isError && fields.includes(key) && item === undefined && !keys.includes(key)) continue;
-      const previous = derived;
-      let normalized = project(item, depth + 1);
-      if ((key === 'actual' || key === 'expected') && derived !== previous) regenerate = true;
+      if (isError && (key === 'actual' || key === 'expected')) {
+        (assertions ??= []).push([key, item]);
+        continue;
+      }
+      if (isError && isObject(item)) {
+        (deferred ??= []).push([key, item]);
+        continue;
+      }
+      if (code === 'ERR_ASSERTION' && key === 'message' && typeof item === 'string') {
+        message = item;
+        continue;
+      }
+      let normalized = project(key === 'message' && workspace && code === 'ERR_MODULE_NOT_FOUND' && typeof item === 'string'
+        ? item.replaceAll(workspace + sep, '<workspace>' + sep) : item, depth + 1);
       if (workspace && code === 'ERR_MODULE_NOT_FOUND' && typeof normalized === 'string') {
         const prefix = workspace + sep;
-        if (key === 'message') normalized = normalized.replaceAll(prefix, '<workspace>' + sep);
         if (key === 'url') {
           const url = pathToFileURL(prefix).href;
           if (normalized.startsWith(url)) normalized = 'file://<workspace>/' + normalized.slice(url.length);
         }
       }
-      result[typeof key === 'symbol' ? '[' + String(key) + ']' : key] = normalized;
+      result[keyName(key)] = normalized;
+    }
+    if (assertions) {
+      const previous = derived;
+      for (const [index, [key, item]] of assertions.entries()) {
+        if (remaining <= 0) { result[key] = marker('[Diagnostic limit]'); derived++; continue; }
+        result[key] = projectBranch(item, depth + 1,
+          assertions.length - index - 1 + (deferred?.length ?? 0) + Number(message !== undefined));
+      }
+      regenerate = derived !== previous;
     }
     if (isError) {
-      if (result.code === 'ERR_ASSERTION' && regenerate) {
-        const title = typeof result.message === 'string' ? result.message : '';
-        const diff = title.indexOf('\n+ actual - expected');
-        result.message = result.generatedMessage ? 'Assertion failed' : diff < 0 ? title : title.slice(0, diff);
+      if (message !== undefined) {
+        if (regenerate && result.generatedMessage === true) message = 'Assertion failed';
+        else if (regenerate &&
+          ['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual'].includes(result.operator)) {
+          const start = message.lastIndexOf('\n+ actual - expected');
+          if (start >= 0 && message.endsWith('\n') &&
+            /^(?:\n\.\.\. Skipped lines)?\n\n/.test(message.slice(start + '\n+ actual - expected'.length)) &&
+            /^[+-] /m.test(message.slice(start + '\n+ actual - expected'.length))) {
+            message = message.slice(0, start);
+          }
+        }
+        result.message = project(message, depth + 1);
+      }
+      if (deferred) for (const [index, [key, item]] of deferred.entries()) {
+        if (remaining <= 0) { result['[Diagnostic limit]'] = true; derived++; break; }
+        result[keyName(key)] = projectBranch(item, depth + 1, deferred.length - index - 1);
       }
       return result;
     }
@@ -207,14 +264,15 @@ async function* renderTests(source, reportSummary, log, workspace) {
 `;
 
 export const reporterSource = `
+  import { createHash } from 'node:crypto';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
   import { pathToFileURL } from 'node:url';
   import { inspect, types } from 'node:util';
 ` + implementation;
 
-export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect',
-  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect) as (
+export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'createHash',
+  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL, inspect, createHash) as (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
   log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string,
 ) => AsyncIterable<string>;

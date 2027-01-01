@@ -538,6 +538,99 @@ test('hostile failure graphs preserve every result and the summary in native and
   assert.doesNotMatch(report, /main\.test\.mjs:/);
 });
 
+test('each readable Error field survives a hostile sibling in native and VM reports', async () => {
+  const shapes = [
+    'Object.freeze(leaf)', 'Object.seal(leaf)', 'Object.preventExtensions(leaf)',
+    '[leaf, new Proxy({}, new Proxy({}, { get() { throw Error("trap"); } }))]',
+    '{ leaf, get broken() { throw Error("getter"); } }',
+    '{ [Symbol.toStringTag]: "Tagged", leaf }', 'Object.assign(Object.create(null), { leaf })',
+    '(() => { const p = Proxy.revocable({}, {}); p.revoke(); return [p.proxy, leaf]; })()',
+    '(() => { leaf.cause = leaf; return leaf; })()',
+    '(() => { function C() {} Object.defineProperty(C, "name", { value: { [Symbol.toPrimitive]() { throw Error("coercion"); } } }); return Object.setPrototypeOf([leaf], { constructor: C }); })()',
+    'Object.assign(Array.from({ length: 1800 }, () => 0), { leaf })',
+  ];
+  const source = (edited = -1) => "import test from 'node:test';\n" +
+    shapes.map((shape, i) => `test('shape ${i}', () => {
+      const fields = ${JSON.stringify(Array.from({ length: 8 }, (_, index) => index === edited ? 'new' : 'old'))};
+      const leaf = Object.assign(new Error(fields[0]), { name: fields[1], code: fields[2], user: fields[3] });
+      const cause = ${i === shapes.length - 1 ? '[leaf, ' + shape + ']' : shape};
+      throw Object.assign(new Error(fields[4], { cause }), { name: fields[5], code: fields[6], user: fields[7] });
+    });`).join('\n') + "\ntest('following', () => {});";
+  const read = async (body: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': body } });
+    try {
+      const [native, vm] = await Promise.all([
+        workspace.run('run_tests', {}), runFixture('export function helper() {}', body),
+      ]);
+      assert.equal(native.exitCode, 1);
+      assert.equal(vm.exitCode, 1);
+      assert.equal(native.testOutput!.report, vm.output);
+      assert.match(vm.output, new RegExp('^# tests ' + (shapes.length + 1) + '$', 'm'));
+      assert.match(vm.output, new RegExp('^ok ' + (shapes.length + 1) + ' - following$', 'm'));
+      assert.doesNotMatch(vm.output, /Unavailable error description/);
+      return vm.output.match(/^not ok .*\n(?:.*\n)*?  \.\.\.$/gm)!;
+    } finally { await workspace.close(); }
+  };
+  const baseline = await read(source());
+  assert.equal(baseline.length, shapes.length);
+  assert.deepEqual(await read('\n\n' + source()), baseline);
+  for (let field = 0; field < 8; field++) {
+    const changed = await read(source(field));
+    assert.equal(changed.length, baseline.length);
+    for (let i = 0; i < shapes.length; i++) assert.notEqual(changed[i], baseline[i], `shape ${i}, field ${field}`);
+  }
+});
+
+test('structured failures distinguish user assertion text, long strings and typed placeholders', async () => {
+  const report = async (statement: string, offset = '') => {
+    const result = await runFixture('export function helper() {}', offset + `
+import test from 'node:test';
+import assert from 'node:assert/strict';
+test('failure', () => { ${statement} });
+`);
+    assert.equal(result.exitCode, 1);
+    return result.output;
+  };
+  const title = (suffix: string) => `throw new assert.AssertionError({
+    message: 'title\\n+ actual - expected\\nuser ${suffix}',
+    actual: { item: new Error('nested') }, expected: { item: 0 }, operator: 'deepStrictEqual'
+  });`;
+  const original = await report(title('old'));
+  assert.match(original, /user old/);
+  assert.equal(await report(title('old'), '\n\n'), original);
+  assert.notEqual(await report(title('new')), original);
+  assert.notEqual(await report("throw new Error('a'.repeat(8192) + 'old')"),
+    await report("throw new Error('a'.repeat(8192) + 'new')"));
+  const cause = (value: string) => report(`throw new Error('outer', { cause: ${value} });`);
+  assert.notEqual(await cause("'[Proxy not inspected]'"), await cause('new Proxy({}, {})'));
+  assert.notEqual(await cause("{ [Symbol('meta')]: 4 }"), await cause("{ '[Symbol(meta)]': 4 }"));
+});
+
+test('a hostile throw is never reported as a completed passing native run', async () => {
+  const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': `
+    import test from 'node:test';
+    test('failure', () => {
+      const error = new Error('own message accessor');
+      Object.defineProperty(error, 'message', { get() { throw Error('getter'); } });
+      throw error;
+    });
+    test('following', () => {});
+  ` } });
+  try {
+    const result = await workspace.run('run_tests', {});
+    assert.equal(result.testStatus, 'failed');
+    if (result.exitCode === 124) {
+      assert.match(result.testOutput!.incomplete, /\[command timed out\]/);
+      assert.match(result.output, /\[command timed out\]/);
+    } else {
+      assert.equal(result.exitCode, 1);
+      assert.match(result.testOutput!.report, /^not ok 1 - failure$/m);
+      assert.match(result.testOutput!.report, /^(?:not )?ok 2 - following$/m);
+      assert.match(result.testOutput!.report, /^# tests 2$/m);
+    }
+  } finally { await workspace.close(); }
+});
+
 test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
   const sample = (kind: string, value: string) => kind === 'diagnostic'
     ? `test('diagnostic', t => t.diagnostic(${JSON.stringify(value)}));`
