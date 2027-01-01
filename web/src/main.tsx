@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
@@ -70,6 +70,13 @@ function App() {
   const [runError, setRunError] = useState('');
   const [notice, setNotice] = useState('');
   const viewVersion = useRef(0);
+  const activeTile = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const { scrollRestoration } = window.history;
+    window.history.scrollRestoration = 'manual';
+    return () => { window.history.scrollRestoration = scrollRestoration; };
+  }, []);
 
   useEffect(() => {
     const onFocus = () => setRefresh(value => value + 1);
@@ -139,6 +146,21 @@ function App() {
   const linkedTask = diff ? task?.taskId ?? '' : taskId;
   const linkedTurn = diff ? step : stepIndex;
   const replayView = view === 'trace' ? 'diff' : 'overview';
+
+  useLayoutEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [view, linkedTask]);
+
+  useLayoutEffect(() => {
+    const tile = activeTile.current;
+    const strip = tile?.parentElement;
+    if (!tile || !strip) return;
+    const stripLeft = strip.getBoundingClientRect().left + strip.clientLeft;
+    const { left, right } = tile.getBoundingClientRect();
+    const stripRight = stripLeft + strip.clientWidth;
+    const offset = left < stripLeft ? left - stripLeft : right > stripRight ? right - stripRight : 0;
+    if (offset) strip.scrollBy({ left: offset, behavior: 'auto' });
+  }, [view, linkedTask, step, max]);
 
   const restoreLocation = useCallback((location: ReplayLocation) => {
     const nextView = location.view === 'diff' ? 'trace' : 'suite';
@@ -317,7 +339,7 @@ function App() {
                   const divergence = index + 1 === task.firstDivergence;
                   const description = label + ' · ' + turnLegend.find(item => item.state === (state || 'tool'))?.label +
                     (divergence ? ' · First divergence' : '');
-                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{state === 'bad' && <i className="failure-dot" />}{divergence && <i className="divergence-dot" />}</button>;
+                  return <button key={index} ref={step === index + 1 ? activeTile : null} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{state === 'bad' && <i className="failure-dot" />}{divergence && <i className="divergence-dot" />}</button>;
                 })}
               </div>
               <div className="turn-legend" aria-label="Timeline legend">{turnLegend.map(({ state, label }) => <span key={state} className={state}>{label}</span>)}</div>
