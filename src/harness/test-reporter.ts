@@ -1,13 +1,24 @@
+import { sep } from 'node:path';
 import { tap, type TestEvent } from 'node:test/reporters';
+import { pathToFileURL } from 'node:url';
 import { types } from 'node:util';
 
 type Summary = Extract<TestEvent, { type: 'test:summary' }>['data'];
 
 // The same module is embedded in loader-free workers and permission-limited children.
 const implementation = String.raw`
-function withoutStack(error) {
+function withoutStack(error, workspace) {
+  const missingModule = workspace && error.code === 'ERR_MODULE_NOT_FOUND';
+  const prefix = missingModule && workspace + sep;
   const clean = Object.assign(new Error(error.message), error);
   delete clean.stack;
+  if (missingModule) {
+    clean.message = error.message.replaceAll(prefix, '<workspace>' + sep);
+    const urlPrefix = pathToFileURL(prefix).href;
+    if (typeof clean.url === 'string' && clean.url.startsWith(urlPrefix)) {
+      clean.url = 'file://<workspace>/' + clean.url.slice(urlPrefix.length);
+    }
+  }
   for (const key of ['name', 'code', 'actual', 'expected', 'operator', 'failureType', 'cause']) {
     if (key in error) {
       const value = error[key];
@@ -15,7 +26,7 @@ function withoutStack(error) {
         writable: true, configurable: true });
     }
   }
-  if (types.isNativeError(clean.cause)) clean.cause = withoutStack(clean.cause);
+  if (types.isNativeError(clean.cause)) clean.cause = withoutStack(clean.cause, workspace);
   return clean;
 }
 
@@ -24,7 +35,7 @@ function escapeTap(text) {
     .replaceAll('\\', '\\\\').replaceAll('#', '\\#');
 }
 
-async function* renderTests(source, reportSummary, log) {
+async function* renderTests(source, reportSummary, log, workspace) {
   yield 'TAP version 13\n';
   let rootDiagnostics = [];
   for await (const event of source) {
@@ -33,7 +44,7 @@ async function* renderTests(source, reportSummary, log) {
       log(type === 'test:stdout' ? 'stdout' : 'stderr', data.message);
       continue;
     }
-    if (type === 'test:diagnostic' && data.nesting === 0 && !data.file && data.level === 'info') {
+    if (type === 'test:diagnostic' && data.nesting === 0 && !data.file && (data.level === 'info' || data.level === undefined)) {
       rootDiagnostics.push(data.message);
       if (rootDiagnostics.length > 8) yield '# ' + escapeTap(rootDiagnostics.shift()) + '\n';
       continue;
@@ -68,7 +79,7 @@ async function* renderTests(source, reportSummary, log) {
     } else if (type === 'test:fail' || type === 'test:coverage') {
       // Keep Node's assertion-value and coverage formatting, using only reporter events.
       const record = type === 'test:fail'
-        ? { type, data: { ...data, file: undefined, details: { error: withoutStack(data.details.error) } } }
+        ? { type, data: { ...data, file: undefined, details: { error: withoutStack(data.details.error, workspace) } } }
         : event;
       let header = true;
       for await (const chunk of tap([record])) {
@@ -81,11 +92,17 @@ async function* renderTests(source, reportSummary, log) {
 }
 `;
 
-export const reporterSource = `import { tap } from 'node:test/reporters'; import { types } from 'node:util';\n` + implementation;
+export const reporterSource = `
+  import { sep } from 'node:path';
+  import { tap } from 'node:test/reporters';
+  import { pathToFileURL } from 'node:url';
+  import { types } from 'node:util';
+` + implementation;
 
-export const renderTests = new Function('tap', 'types', implementation + '\nreturn renderTests;')(tap, types) as (
+export const renderTests = new Function('tap', 'types', 'sep', 'pathToFileURL',
+  implementation + '\nreturn renderTests;')(tap, types, sep, pathToFileURL) as (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
-  log: (channel: 'stdout' | 'stderr', text: string) => void,
+  log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string,
 ) => AsyncIterable<string>;
 
 export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + `
@@ -93,6 +110,6 @@ export const childReporter = 'data:text/javascript,' + encodeURIComponent(report
   export default async function* (source) {
     for await (const chunk of renderTests(source, ({counts}) => {
       if (counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0) writeSync(4, '1');
-    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message))) writeSync(3, chunk);
+    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message), process.cwd())) writeSync(3, chunk);
   }
 `);

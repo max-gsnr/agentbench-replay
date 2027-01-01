@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { TestEvent } from 'node:test/reporters';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runEval } from '../src/harness/runner.js';
+import { renderTests } from '../src/harness/test-reporter.js';
 import { TestWorker } from '../src/harness/test-worker.js';
 import { Workspace } from '../src/harness/tools.js';
 import { scriptedEdit, suite } from '../src/tasks/suite.js';
@@ -11,6 +13,27 @@ import { scriptedEdit, suite } from '../src/tasks/suite.js';
 function tap(output: string) {
   return output.split('\n').filter(line => /^(TAP version |(?:not )?ok \d+ - |# (?:tests|pass|fail) )/.test(line));
 }
+
+test('reporter suppresses the aggregate timing diagnostic even without a level', async () => {
+  const counts = { tests: 1, suites: 0, passed: 1, failed: 0, cancelled: 0, skipped: 0, todo: 0, topLevel: 1 };
+  const format = async (duration_ms: number, includeSummary = true) => {
+    async function* events() {
+      for (const message of ['tests 1', 'suites 0', 'pass 1', 'fail 0', 'cancelled 0', 'skipped 0', 'todo 0',
+        'duration_ms ' + duration_ms]) {
+        yield { type: 'test:diagnostic' as const, data: { nesting: 0, message } };
+      }
+      if (includeSummary) yield { type: 'test:summary' as const, data: { counts, duration_ms, success: true, file: undefined } };
+    }
+    let output = '';
+    for await (const chunk of renderTests(events() as AsyncIterable<TestEvent>, () => {}, () => {})) output += chunk;
+    return output;
+  };
+  const output = await format(12);
+  assert.equal(output, await format(34));
+  assert.match(output, /^# pass 1$/m);
+  assert.doesNotMatch(output, /^# duration_ms /m);
+  assert.match(await format(12, false), /^# duration_ms 12$/m);
+});
 
 test('bundled VM runs preserve native TAP outcomes, test names and counts', async () => {
   const env = process.env.AGENTBENCH_SUBPROCESS_TESTS;

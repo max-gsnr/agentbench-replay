@@ -4,6 +4,7 @@ import { reporterSource } from './test-reporter.js';
 
 const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSource + `
   import { once } from 'node:events';
+  import { dirname } from 'node:path';
   import { run } from 'node:test';
   import { parentPort, receiveMessageOnPort } from 'node:worker_threads';
   const [{ file, parser }] = await once(parentPort, 'message');
@@ -22,7 +23,7 @@ const entry = new URL('data:text/javascript,' + encodeURIComponent(reporterSourc
   const source = run({ files: [file], isolation: 'none' });
   const summary = ({counts}) => parentPort.postMessage(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0);
   const log = (channel, message) => (channel === 'stdout' ? process.stdout : process.stderr).write(message);
-  for await (const chunk of renderTests(source, summary, log)) {
+  for await (const chunk of renderTests(source, summary, log, dirname(file))) {
     parentPort.postMessage(String(chunk));
   }
 `));

@@ -277,6 +277,30 @@ test('same assertion', async () => {
   assert.equal(compare(truncated, changedTail), 1);
 });
 
+test('structured replay normalizes missing import paths but retains the missing module identity', async () => {
+  const run = await readRun('runs/baseline-grep-v1.json');
+  const task = run.tasks[0];
+  const record = async (specifier: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+      'main.test.mjs': `import ${JSON.stringify(specifier)};\n`,
+    } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.equal(result.testStatus, 'failed');
+      assert.match(result.testOutput?.report ?? '', /ERR_MODULE_NOT_FOUND/);
+      assert.match(result.testOutput?.report ?? '', /imported from <workspace>[/\\]+main\.test\.mjs/);
+      assert.match(result.testOutput?.report ?? '', /file:\/\/<workspace>\/missing-/);
+      assert.ok(result.testOutput?.report.includes(specifier.slice(2)));
+      return { ...run, tasks: [{ ...task, turns: [{ ...task.turns.at(-1)!, ...result }] }] };
+    } finally { await workspace.close(); }
+  };
+  const [base, repeat, changed] = await Promise.all([
+    record('./missing-one.mjs'), record('./missing-one.mjs'), record('./missing-two.mjs'),
+  ]);
+  assert.equal(diffRuns(base, repeat).tasks[0].firstDivergence, null);
+  assert.equal(diffRuns(base, changed).tasks[0].firstDivergence, 1);
+});
+
 test('legacy replay rechecks the raw value of a frozen output getter', async () => {
   const run = await readRun('runs/ast-lsp-v2.json');
   const task = run.tasks.find(({ passed }) => !passed)!;
