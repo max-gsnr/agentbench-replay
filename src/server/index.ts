@@ -5,6 +5,7 @@ import { diffRuns } from '../harness/diff.js';
 import { isConfig, runEval, selectTasks } from '../harness/runner.js';
 import { RunStore } from '../harness/store.js';
 import { suite } from '../tasks/suite.js';
+import { FileCache } from '../file-cache.js';
 
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -67,6 +68,7 @@ async function body(req: IncomingMessage) {
 export function createApp(options: { runsDir?: string; webDir?: string; host?: string } = {}) {
   const store = new RunStore(options.runsDir ?? resolve('runs'));
   const web = resolve(options.webDir ?? 'web/dist');
+  const assets = new FileCache(path => readFile(path), 8 * 1024 * 1024);
   const host = options.host;
   const hostname = host && hostnameFromAuthority(host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host);
   const configuredHostname = hostname && hostname !== '0.0.0.0' && hostname !== '[::]' ? hostname : undefined;
@@ -125,7 +127,7 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
       const file = resolve(web, '.' + (path === '/' ? '/index.html' : path));
       if (!file.startsWith(web + sep) || !Object.hasOwn(mime, extname(file))) throw new RequestError(404, 'File not found');
       let content;
-      try { content = await readFile(file); }
+      try { content = await assets.get(file); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new RequestError(404, 'File not found; build the web UI first');
         throw error;

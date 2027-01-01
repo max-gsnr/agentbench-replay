@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { EvalRun, RunSummary } from '../types.js';
+import { FileCache } from '../file-cache.js';
 
 export function validRunId(id: string) {
   return /^[a-z0-9][a-z0-9-]{0,119}$/.test(id);
@@ -52,16 +53,29 @@ export async function writeRun(path: string, run: EvalRun, overwrite = false) {
 }
 
 export class RunStore {
+  private readonly cache = new FileCache(async path => {
+    const run = await readRun(path);
+    const summary: RunSummary = {
+      id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
+      passedCount: run.tasks.filter(task => task?.passed === true).length,
+    };
+    return { run, summary };
+  }, 8 * 1024 * 1024);
+
   constructor(private readonly folder: string) {}
 
-  async get(id: string): Promise<EvalRun | undefined> {
+  private async recording(id: string) {
     if (!validRunId(id)) return;
     try {
-      const run = await readRun(join(this.folder, id + '.json'));
-      return run.id === id ? run : undefined;
+      const entry = await this.cache.get(join(this.folder, id + '.json'));
+      return entry.run.id === id ? entry : undefined;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+  }
+
+  async get(id: string): Promise<EvalRun | undefined> {
+    return (await this.recording(id))?.run;
   }
 
   async list(): Promise<RunSummary[]> {
@@ -73,12 +87,10 @@ export class RunStore {
     }
     const summaries: RunSummary[] = [];
     for (const name of names.filter(name => name.endsWith('.json'))) {
-      let run: EvalRun | undefined;
-      try { run = await this.get(name.slice(0, -5)); } catch { continue; }
-      if (run) summaries.push({
-        id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
-        passedCount: run.tasks.filter(task => task?.passed === true).length,
-      });
+      try {
+        const entry = await this.recording(name.slice(0, -5));
+        if (entry) summaries.push(entry.summary);
+      } catch { continue; }
     }
     return summaries.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   }

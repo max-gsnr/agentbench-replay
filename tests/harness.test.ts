@@ -72,6 +72,8 @@ test('recorded trajectories exercise all tools and produce 5/8 vs. 7/8 plus real
   const [a, b] = await Promise.all([runEval('baseline-grep-v1'), runEval('ast-lsp-v2')]);
   assert.equal(a.tasks.filter(task => task.passed).length, 5);
   assert.equal(b.tasks.filter(task => task.passed).length, 7);
+  assert.deepEqual(a.tasks.map(task => task.taskId), suite.map(task => task.id));
+  assert.deepEqual(b.tasks.map(task => task.taskId), suite.map(task => task.id));
   const comparison = diffRuns(a, b);
   assert.equal(comparison.metrics.delta.passAt1, .25);
   assert.equal(comparison.tasks.filter(task => task.outcome === 'improved').length, 3);

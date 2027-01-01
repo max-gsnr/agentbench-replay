@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { availableParallelism } from 'node:os';
 import { suite, scriptedEdit } from '../tasks/suite.js';
 import type { AgentConfig, ConfigId, EvalRun, EvalTask, TaskTrace, TraceTurn } from '../types.js';
 import { openAIProvider, type AgentAction } from './providers.js';
@@ -97,7 +98,20 @@ export async function runEval(config: ConfigId, options: { taskIds?: string[]; i
   if (config === 'openai-compatible' && !options.trustProviderCode) throw new Error('Live model execution requires --trust-provider-code');
   const provider = config === 'openai-compatible' ? openAIProvider() : undefined;
   const createdAt = new Date().toISOString();
-  const tasks: TaskTrace[] = [];
-  for (const task of selection) tasks.push(await runTask(task, config, provider));
+  const tasks = new Array<TaskTrace>(selection.length);
+  const workers = provider ? 1 : Math.min(selection.length, availableParallelism(), 4);
+  let next = 0;
+  let stopped = false;
+  const results = await Promise.allSettled(Array.from({ length: workers }, async () => {
+    while (!stopped && next < selection.length) {
+      const index = next++;
+      try { tasks[index] = await runTask(selection[index], config, provider); }
+      catch (error) {
+        stopped = true;
+        throw error;
+      }
+    }
+  }));
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
   return { id: options.id ?? config + '-' + randomUUID(), config: configs[config], createdAt, tasks };
 }

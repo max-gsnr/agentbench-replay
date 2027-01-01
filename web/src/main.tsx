@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
@@ -384,7 +384,7 @@ function OutcomeBadge({ outcome }: { outcome: Outcome }) {
 }
 
 function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter: Outcome | 'all'; setFilter: (filter: Outcome | 'all') => void; openTask: (id: string) => void }) {
-  const visible = diff.tasks.filter(item => filter === 'all' || item.outcome === filter);
+  const visible = useMemo(() => filter === 'all' ? diff.tasks : diff.tasks.filter(item => item.outcome === filter), [diff.tasks, filter]);
   return <>
     <section aria-label="Suite metrics" className="metrics">
       {metricCards.map(({ key, label, icon, format }) => {
@@ -437,6 +437,8 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
 function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number }) {
   const turns = trace?.turns.slice(0, step) ?? [];
   const turn = trace?.turns[step - 1];
+  const patch = turn?.diff;
+  const patchLines = useMemo(() => patch?.replace(/\n$/, '').split('\n'), [patch]);
   const totalTokens = turns.reduce((sum, item) => sum + item.tokens, 0).toLocaleString('en-US');
   const totalLatency = turns.reduce((sum, item) => sum + item.latencyMs, 0);
   let testStatus = 'Not run';
@@ -458,7 +460,7 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <section><h4>Agent thought</h4><p>{turn.thought}</p></section>
       <section><h4>Tool call <span>{toolLabels[turn.tool.name]}</span></h4><pre className="tool-args">{turn.tool.name}({JSON.stringify(turn.tool.args, null, 2)})</pre></section>
       <section><h4>Tool output <span className={turn.exitCode ? 'negative' : 'positive'}>exit {turn.exitCode}</span></h4><pre>{turn.output || '(no output)'}</pre></section>
-      {turn.diff && <section><h4>Unified file diff</h4><pre className="patch" tabIndex={0}>{turn.diff.replace(/\n$/, '').split('\n').map((line, index) =>
+      {patch && <section><h4>Unified file diff</h4><pre className="patch" tabIndex={0}>{patchLines?.map((line, index) =>
         <span key={index} className={line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line || ' '}</span>
       )}</pre></section>}
     </div>}
