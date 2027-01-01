@@ -123,11 +123,11 @@ function describeFailure(error, workspace, nesting, record, allowed) {
     remaining += reserve;
     return result;
   };
-  const project = (value, depth = 0) => {
-    try { return projectValue(value, depth); }
+  const project = (value, depth = 0, pathParts) => {
+    try { return projectValue(value, depth, pathParts); }
     catch { derived++; return marker('[Unreadable value]'); }
   };
-  const projectValue = (value, depth) => {
+  const projectValue = (value, depth, pathParts) => {
     if (--remaining < 0 || depth > 40) { derived++; return marker('[Diagnostic limit]'); }
     if (value === unreadable) { derived++; return marker('[Unreadable property]'); }
     if (typeof value === 'symbol') return marker('[Symbol value]', symbolName(value));
@@ -135,10 +135,12 @@ function describeFailure(error, workspace, nesting, record, allowed) {
     if (!isObject(value)) {
       if (typeof value !== 'string' || value.length <= 8192) return value;
       derived++;
-      return marker('[String truncated]', {
+      const truncated = marker('[String truncated]', {
         prefix: value.slice(0, 8192), length: value.length,
-        digest: loadBuiltin('node:crypto').createHash('sha256').update(value, 'utf16le').digest('hex'),
+        digest: loadBuiltin('node:crypto').createHash('sha256')
+          .update(pathParts ? JSON.stringify(pathParts) : value, 'utf16le').digest('hex'),
       });
+      return pathParts ? tag(truncated, 'truncated workspace path') : truncated;
     }
     if (types.isProxy(value)) { derived++; return marker('[Proxy not inspected]'); }
     if (seen.has(value)) { derived++; return marker('[Reference #' + seen.get(value) + ']'); }
@@ -202,19 +204,22 @@ function describeFailure(error, workspace, nesting, record, allowed) {
         message = item;
         continue;
       }
-      let normalized = project(item, depth + 1);
-      if (workspace && code === 'ERR_MODULE_NOT_FOUND' && typeof normalized === 'string') {
+      let normalized = item, pathParts;
+      if (workspace && code === 'ERR_MODULE_NOT_FOUND' && typeof item === 'string') {
         const prefix = workspace + sep;
         const path = key === 'message' ? prefix : key === 'url' ? pathToFileURL(prefix).href : undefined;
-        if (path && (key === 'message' ? normalized.includes(path) : normalized.startsWith(path))) {
-          const parts = key === 'message' ? normalized.split(path) : ['', normalized.slice(path.length)];
-          let fields = normalizedPaths.get(result);
-          if (!fields) normalizedPaths.set(result, fields = new Map());
-          fields.set(key, parts);
-          normalized = parts.join(key === 'message' ? '<workspace>' + sep : 'file://<workspace>/');
+        if (path && (key === 'message' ? item.includes(path) : item.startsWith(path))) {
+          pathParts = key === 'message' ? item.split(path) : ['', item.slice(path.length)];
+          normalized = pathParts.join(key === 'message' ? '<workspace>' + sep : 'file://<workspace>/');
         }
       }
-      result[keyName(key)] = normalized;
+      const projected = project(normalized, depth + 1, pathParts);
+      if (pathParts && typeof projected === 'string') {
+        let paths = normalizedPaths.get(result);
+        if (!paths) normalizedPaths.set(result, paths = new Map());
+        paths.set(key, pathParts);
+      }
+      result[keyName(key)] = projected;
     }
     if (assertions) {
       const previous = derived;

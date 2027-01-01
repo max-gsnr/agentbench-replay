@@ -813,6 +813,21 @@ test('workspace path segments cannot collide with authored placeholder text', as
   }
 });
 
+test('truncated missing-module diagnostics normalize workspace paths before hashing', async () => {
+  const body = (tail: string, prefix = 'process.cwd()') => `
+    const padding = 'x'.repeat(8500);
+    throw Object.assign(new Error(${prefix} + '/item ' + padding + process.cwd() + ${JSON.stringify('/' + tail)}), {
+      code: 'ERR_MODULE_NOT_FOUND',
+      url: process.getBuiltinModule('node:url').pathToFileURL(process.cwd() + '/' + padding + ${JSON.stringify(tail)}).href,
+    });`;
+  const same = await compareNativeFailures(body('same'), body('same'));
+  assert.equal(same.comparison.comparison, 'unverified');
+  assert.equal(same.comparison.firstDivergence, null);
+  for (const turn of same.turns) assert.ok(turn.testOutput?.unverified?.includes('[String truncated]'));
+  assert.equal((await compareNativeFailures(body('same'), body('changed'))).comparison.firstDivergence, 1);
+  assert.equal((await compareNativeFailures(body('same'), body('same', '"<workspace>"'))).comparison.firstDivergence, 1);
+});
+
 test('malformed canonical arrays are not eligible for verified replay equality', async () => {
   const run = await readRun('runs/baseline-grep-v1.json');
   const task = run.tasks[0];
