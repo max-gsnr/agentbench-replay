@@ -26,8 +26,10 @@ export interface TraceTurn {
   cost: number;
   latencyMs: number;
   testStatus?: 'passed' | 'failed';
+  unverifiedReasons?: string[];
+  outputSegments?: string[];
   testOutput?: { report: string; stdout: string; stderr: string; incomplete: string; stdoutBytes?: string; stderrBytes?: string;
-    unverified?: string[]; canonical?: string[]; results?: string; authored?: string };
+    unverified?: string[]; canonical?: string[]; results?: string; authored?: string; stderrSegments?: string[] };
 }
 export interface TaskTrace {
   taskId: string;

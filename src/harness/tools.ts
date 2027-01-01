@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { isUtf8 } from 'node:buffer';
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
@@ -52,7 +53,8 @@ function searchTree(file: string, source: string, task?: EvalTask) {
   return tree;
 }
 
-type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus' | 'testOutput'> & { context?: TraceTurn['context'] };
+type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus' | 'testOutput' |
+  'unverifiedReasons' | 'outputSegments'> & { context?: TraceTurn['context'] };
 
 function capture() {
   let prefix = '';
@@ -119,7 +121,8 @@ function reportRecords() {
 }
 
 function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = '',
-  stdoutBytes?: string, stderrBytes?: string, records?: ReturnType<typeof reportRecords>, complete = false): Result {
+  stdoutBytes?: string, stderrBytes?: string, records?: ReturnType<typeof reportRecords>, complete = false,
+  stderrSegments?: string[]): Result {
   const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
   const reportOverflow = Boolean(digest.split(':')[2]);
   const outputOverflow = Boolean(digest || stdout.length + stderr.length + report.length > outputLimit);
@@ -135,7 +138,7 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
   }
   const retained = reportOverflow && metadata?.results ? report + '\n[report truncated; retained test results]\n' + metadata.results : report;
   return { output, testOutput: { report: retained, stdout, stderr, incomplete: incomplete + digest, ...metadata,
-    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }) },
+    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }), ...(stderrSegments && { stderrSegments }) },
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
@@ -169,12 +172,17 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
+      const stderrSegments = normalizeDagStderr ? workspaceSegments(b.prefix, cwd) : undefined;
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
-        c.prefix.trimEnd(), a.prefix, normalizeDagStderr ? b.prefix.replaceAll(cwd, '<workspace>') : b.prefix,
+        c.prefix.trimEnd(), a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
         [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-        a.invalidBytes, b.invalidBytes, records, complete));
+        a.invalidBytes, b.invalidBytes, records, complete, stderrSegments));
     });
   });
+}
+
+function workspaceSegments(text: string, cwd: string) {
+  return text.includes(cwd) ? text.split(cwd) : undefined;
 }
 
 function node(args: string[], cwd: string): Promise<Result> {
@@ -194,13 +202,24 @@ function node(args: string[], cwd: string): Promise<Result> {
     };
     child.stdout.setEncoding('utf8').on('data', collect);
     child.stderr.setEncoding('utf8').on('data', collect);
-    child.on('error', error => { clearTimeout(timer); resolve({ output: error.message, exitCode: 1 }); });
+    child.on('error', error => {
+      clearTimeout(timer);
+      resolve({ output: error.message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] });
+    });
     child.on('close', code => {
       clearTimeout(timer);
+      const outputSegments = workspaceSegments(output, cwd) ?? (output || code !== 0 ? [output] : undefined);
+      const unverifiedReasons = [
+        ...(truncated ? ['syntax-check output truncated'] : []),
+        ...(output.includes('\uFFFD') ? ['syntax-check output may contain undecodable bytes'] : []),
+        ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
+      ];
       resolve({
-        output: output.replaceAll(cwd, '<workspace>').trimEnd() +
+        output: (outputSegments?.join('<workspace>') ?? output).trimEnd() +
           (truncated ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
         exitCode: timedOut ? 124 : code ?? 1,
+        ...(outputSegments && { outputSegments }),
+        ...(unverifiedReasons.length && { unverifiedReasons }),
       });
     });
   });
@@ -257,8 +276,13 @@ export class Workspace {
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
     const ok = (output: string, context?: TraceTurn['context']): Result =>
       context === undefined ? { output, exitCode: 0 } : { output, exitCode: 0, context };
-    const read = (file: string) => readFile(join(this.cwd, file), 'utf8');
-    try {
+    const unverifiedReasons: string[] = [];
+    const read = async (file: string) => {
+      const bytes = await readFile(join(this.cwd, file));
+      if (!isUtf8(bytes)) unverifiedReasons.push('fixture source contains undecodable bytes: ' + file);
+      return bytes.toString('utf8');
+    };
+    const run = async (): Promise<Result> => {
       switch (name) {
         case 'list_files':
           return ok(this.paths.join('\n'));
@@ -307,7 +331,7 @@ export class Workspace {
             }
           }
           const result = await node(['--check', 'main.mjs'], this.cwd);
-          return { ...result, output: result.output || output };
+          return { ...result, output: result.exitCode === 0 && !result.output ? output : result.output };
         }
         case 'apply_edit': {
           if (args.file !== 'main.mjs' || !args.match || typeof args.replacement !== 'string' || args.replacement.length > 24_000) {
@@ -376,8 +400,13 @@ export class Workspace {
           return await nativeTests(this.cwd, starterDag);
         }
       }
+    };
+    try {
+      const result = await run();
+      return unverifiedReasons.length ? { ...result, unverifiedReasons: [...unverifiedReasons, ...(result.unverifiedReasons ?? [])] } : result;
     } catch (error) {
       return { output: error instanceof Error ? error.message : String(error), exitCode: 1,
+        ...(unverifiedReasons.length && { unverifiedReasons }),
         ...(name === 'run_tests' ? { testStatus: 'failed' } : {}) };
     }
   }
