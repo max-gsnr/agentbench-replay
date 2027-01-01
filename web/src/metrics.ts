@@ -1,5 +1,11 @@
 import type { Metrics } from '../../src/types';
 
+const averageDeltaFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+
+export function formatAverageDelta(value: number) {
+  return averageDeltaFormat.format(value);
+}
+
 export function metricDirection(key: keyof Metrics, value: number) {
   return value === 0 ? 'neutral' : (key === 'passAt1' ? value > 0 : value < 0) ? 'positive' : 'negative';
 }

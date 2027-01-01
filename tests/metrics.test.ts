@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { costDigits, metricDirection } from '../web/src/metrics.js';
+import { costDigits, formatAverageDelta, metricDirection } from '../web/src/metrics.js';
 
 test('metric deltas distinguish gains, regressions, and no change', () => {
   assert.equal(metricDirection('passAt1', 0.25), 'positive');
@@ -18,4 +18,11 @@ test('cost precision distinguishes values and deltas even below the base precisi
   const precision = costDigits(a, b);
   assert.notEqual(a.toFixed(precision), b.toFixed(precision));
   assert.notEqual(Number((b - a).toFixed(precision)), 0);
+});
+
+test('average deltas retain one fractional digit without padding whole values', () => {
+  assert.equal(formatAverageDelta(16.625), '16.6');
+  assert.equal(formatAverageDelta(-4.5), '-4.5');
+  assert.equal(formatAverageDelta(16), '16');
+  assert.equal(formatAverageDelta(0), '0');
 });
