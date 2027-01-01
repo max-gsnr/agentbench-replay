@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 10 for the latest measurements and Rounds 1–9 for earlier audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 11 for the latest measurements and Rounds 1–10 for earlier audit results.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -671,14 +671,14 @@ The independent reviewer measured PR #17 vs PR #12 at **0.92862× / 0.89946×** 
 
 Local Round 10 used the supplied `swapped.mts` with one warm-up and 25 alternating pairs per cohort on `devin-box`, CPUs 0–3, Node 24.24.0. References were scratch snapshots of PR #12 (`1c0db0a`), PR #16 (`633b76b`), and the audited PR #17 (`e84ab46`), with shared installed dependencies. Task outcomes, tools, exit codes, test status and patches matched across references; the PR #17 comparison additionally checked exact non-latency task/turn data. Speed is the median of the per-pair reference/candidate wall-time ratios. Other local checks overlapped the paired command, and ranges were wide; this cohort is not an isolated estimate of the patch's cost.
 
-| Reference / schedule | Round 10 median (min–max), ms | Reference median (min–max), ms | Paired speed; wins | Round 10 first / reference first |
-|---|---:|---:|---:|---:|
-| PR #12 / serial | 298.673082 (125.302396–645.440655) | 242.993318 (98.860756–553.799638) | 0.80843×; 5/25 | 0.76694× / 0.83523× |
-| PR #12 / concurrent | 216.385931 (96.156436–565.165468) | 183.424738 (78.180605–420.223927) | 0.84705×; 6/25 | 0.84705× / 0.84864× |
-| PR #16 / serial | 282.333129 (118.879608–815.256391) | 274.197150 (89.448136–1197.909250) | 0.95747×; 7/25 | 0.95788× / 0.91292× |
-| PR #16 / concurrent | 226.058367 (99.389770–519.971081) | 205.293670 (86.728309–530.240690) | 0.89064×; 4/25 | 0.83479× / 0.89236× |
-| PR #17 / serial | 261.500875 (125.192431–757.405233) | 223.279118 (119.646473–816.710417) | 0.90389×; 8/25 | 0.90389× / 0.90256× |
-| PR #17 / concurrent | 220.077113 (103.595245–512.181942) | 183.524233 (92.016504–408.472128) | 0.87080×; 6/25 | 0.83498× / 0.88220× |
+| Candidate SHA | Reference SHA / schedule | Round 10 median (min–max), ms | Reference median (min–max), ms | Paired speed; wins | Round 10 first / reference first |
+|---|---|---:|---:|---:|---:|
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #12 `1c0db0a1861a2276b5cc58a20924e85daf218927` / serial | 298.673082 (125.302396–645.440655) | 242.993318 (98.860756–553.799638) | 0.80843×; 5/25 | 0.76694× / 0.83523× |
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #12 `1c0db0a1861a2276b5cc58a20924e85daf218927` / concurrent | 216.385931 (96.156436–565.165468) | 183.424738 (78.180605–420.223927) | 0.84705×; 6/25 | 0.84705× / 0.84864× |
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #16 `633b76bb9aaad8c502ef94a0571d31e9ea6e693d` / serial | 282.333129 (118.879608–815.256391) | 274.197150 (89.448136–1197.909250) | 0.95747×; 7/25 | 0.95788× / 0.91292× |
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #16 `633b76bb9aaad8c502ef94a0571d31e9ea6e693d` / concurrent | 226.058367 (99.389770–519.971081) | 205.293670 (86.728309–530.240690) | 0.89064×; 4/25 | 0.83479× / 0.89236× |
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #17 `e84ab469f5acd7d17e6278532d20978a35d5dd31` / serial | 261.500875 (125.192431–757.405233) | 223.279118 (119.646473–816.710417) | 0.90389×; 8/25 | 0.90389× / 0.90256× |
+| `0c12e7497f23ab1427bfd2bb1100358b6d4280e3` | PR #17 `e84ab469f5acd7d17e6278532d20978a35d5dd31` / concurrent | 220.077113 (103.595245–512.181942) | 183.524233 (92.016504–408.472128) | 0.87080×; 6/25 | 0.83498× / 0.88220× |
 
 Performance recovery was not demonstrated. The reviewed PR #17 measurements do not establish why PR #16 was faster: the grouped measurements overlap and changed with order. In the local Round 10 pairs against PR #17, summed worker-turn time rose by a paired median of 29 ms serial and 61 ms concurrent; the corresponding native-DAG groups rose 1 ms and 2 ms. Neither is a worker CPU measurement or a decomposition of wall time. Storage/diff validation is not invoked by the timed suite runner. Profile startup and projection inside workers separately and use isolated alternating pairs of one change at a time before attributing the gap. None of the observed costs justifies removing the checks that prevent lossy diagnostics, missing recordings, and detected opaque state from being certified equal.
 
@@ -711,7 +711,86 @@ One `npm run bench` on Node 24.24.0 with four CPUs, after the paired workload. M
 | patch generation | 0.022602 (0.015260–0.078029) |
 | HTTP empty favicon round trip | 0.293888 (0.211924–0.472726) |
 
-Checks: 63 passed on Node 24.24.0 and Node 22.12.0. Typecheck, build and benchmark exited zero. The direct/CLI/HTTP tool-coverage matrix returned `unverified` for the malformed turns and partial payloads, with CLI exit 0 and HTTP 200. Both fresh suites had 8/8 equal self-comparisons, with unchanged pass outcomes (5/8 baseline and 7/8 AST/LSP). The inspector was not visually verified.
+Checks: 63 passed on Node 24.24.0 and Node 22.12.0. Typecheck, build and benchmark exited zero. The direct/CLI/HTTP tool-coverage matrix returned `unverified` for `turns: {}`, `turns: null`, omitted `turns` (with only legacy `steps`), `turns: [{}]`, `turns: [null]`, missing non-test output, and an entirely emptied successful read context array, with CLI exit 0 and HTTP 200. This did not cover inconsistencies within a nonempty context array. Both fresh suites had 8/8 equal self-comparisons, with unchanged pass outcomes (5/8 baseline and 7/8 AST/LSP). The inspector was not visually verified.
+
+## Independent audit — Round 11 (`91f69bb`)
+
+| Decision and goal | Problem and reason | Possible new problem and mitigation |
+|---|---|---|
+| Validate successful read and grep against the evidence recorded by the tool | Well-typed but contradictory output and snippets passed the shape check. Require the single full-file snippet to identify the requested file and match the output byte-for-byte as a recorded string; for grep, compare the displayed matches in order using the writer's trimming rule. A genuinely empty file and a no-match search are valid. | Contradictory older or imported captures are now unverified. This is not evidence of authenticity if both fields are edited consistently; use independent provenance for that guarantee. |
+| Detect opaque built-ins with primitive own data without invoking getters | The keyless-only clone check missed FormData, Request, Response, Memory, and Segments with an added string field. Allow clone checking when all enumerable own string fields are primitive cloneable data. The clone check rejects the audited objects, including the cross-realm Segments control; ordinary records still verify. | Cloning is runtime-dependent and not an exhaustive brand oracle. Skip it when it could traverse nested values or invoke authored getters; other receiver probes still apply. Runtimes may accept more brands in the future, so keep observable-state regressions and prefer trusted construction provenance for stronger guarantees. |
+| Reuse validation for immutable loaded recordings | Repeated comparisons were revalidating the same complete JSON. Memoize turn shape, argument keys, context validity, and uncertainty only for the existing deep-frozen store path. Compare values across sides as before. | First comparison now pays validation and cache allocation; samples below bound the cost. Weak keys let replaced recordings and their validation be collected. Mutable recordings and arbitrary shallow freezes are not admitted. Consider lazy per-turn validation or a versioned parser that produces this evidence while loading, and measure cache memory and cold cost before changing the design. |
+| Measure stages separately; keep accuracy checks | Diff timing is separate from suite execution. Worker-local timings isolate creation/initialization up to the message wait from synchronous failure rendering. The reviewer’s ablations were diagnostic, not safe speedups. The local allocation-free args control improved mutable comparisons, but is not shipped: it changes property enumeration/read evaluation for non-JSON direct inputs and does not improve the cached path. | Synthetic failure timing is not the suite critical path. Instrument the bundled worker route next, with separate counts for failure shapes, and measure before adopting optimizations. The boot result does not support removing early capture of intrinsics needed before untrusted code executes. |
+| Identify measured revisions and scope claims | The prior table did not name its exact candidate; the broad caption did not tell readers which malformed shapes were checked. Record both SHAs and list the controls. The reviewer saw 15/22 prior standalone ranges overlap both of its runs; neither concurrent range overlapped (58.635 and 57.723 ms medians vs 99.597 ms published). | Standalone comparisons across hosts remain descriptive. Use paired results for regressions and retain raw samples for inspection. |
+
+The reviewer measured PR #18 against PR #12 at **0.80059×/0.74150×** (serial/concurrent, eight CPUs) and **0.81596×/0.89943×** (four CPUs); against PR #16 at **0.82186×/0.80677×** and **0.81316×/0.94463×**, respectively. Its four-CPU controls measured PR #18 vs PR #17 at **23.244 vs 10.859 µs/diff**, ordinary-record failure projection vs an unsafe brand-check ablation at **650.933 vs 415.689 µs/failure**, and found no resolved native wall-time cost from the extra source read (opposite signs by order).
+
+### Local paired suite measurements
+
+Node 24.24.0, CPUs 0–3 on `devin-box`, same dependency tree. The reviewer’s `swapped.mts` runner used one warm-up and 25 alternating pairs per cohort; it asserted task outcome, tool, exit code, test status and patch parity, not full trace identity across revisions. Speed is median reference/candidate time across pairs.
+
+| Candidate SHA | Reference SHA / schedule | Candidate median (min–max), ms | Reference median (min–max), ms | Paired speed; wins | Candidate first / reference first |
+|---|---|---:|---:|---:|---:|
+| `e8f17fe2acab33ba75aa5f23397f2f3c41529e4c` | PR #12 `1c0db0a1861a2276b5cc58a20924e85daf218927` / serial | 131.949406 (106.395612–160.325757) | 105.516466 (90.511529–142.264179) | 0.82781×; 1/25 | 0.82548× / 0.82920× |
+| `e8f17fe2acab33ba75aa5f23397f2f3c41529e4c` | PR #12 `1c0db0a1861a2276b5cc58a20924e85daf218927` / concurrent | 107.988837 (88.220154–143.363049) | 88.490087 (75.396105–137.104450) | 0.83823×; 3/25 | 0.82031× / 0.85668× |
+| `e8f17fe2acab33ba75aa5f23397f2f3c41529e4c` | PR #16 `633b76bb9aaad8c502ef94a0571d31e9ea6e693d` / serial | 128.996678 (106.398040–155.511358) | 113.372866 (95.408099–121.200888) | 0.85857×; 1/25 | 0.85908× / 0.83894× |
+| `e8f17fe2acab33ba75aa5f23397f2f3c41529e4c` | PR #16 `633b76bb9aaad8c502ef94a0571d31e9ea6e693d` / concurrent | 110.657879 (85.966612–124.944478) | 92.828378 (82.046820–105.930945) | 0.84413×; 0/25 | 0.84413× / 0.86081× |
+
+Suite speed was not recovered. Paired medians of summed worker-turn deltas were +29/+55 ms vs PR #12 and +32/+47 ms vs PR #16 (serial/concurrent). Those durations overlap and include waits; they cannot be added to, or subtracted from, paired wall times.
+
+### Local cost attribution and controls
+
+Diff timings are for mixed fresh bundled self/cross inputs after JSON roundtrip, with 25 alternating pairs. Cold is the first comparison of separately prepared recordings; reads, parsing, and freezing are outside the timer. Warm uses the same recording pairs after one priming comparison. Structured diff outputs matched the PR #17 control for all valid workload pairs.
+
+| Diff workload | Candidate median, µs | Reference median, µs | Paired reference/candidate | Candidate wins |
+|---|---:|---:|---:|---:|
+| Cold vs PR #17 `e84ab46` | 87.550 | 27.020 | 0.31882× | 0/25 |
+| Warm vs PR #17 `e84ab46` | 13.608 | 9.194 | 0.66524× | 0/25 |
+| Mutable vs same candidate with the allocation-free args patch | 44.916 | 36.438 | 0.82876× | 0/25 |
+
+Cold and warm are distinct workloads, not an isolated subtraction of caching cost. Warm results do not recover PR #17's separate 10.859 µs audit result, nor the local paired PR #17 reference. These checks buy structural and intra-record consistency validation; they do not account for the suite slowdown.
+
+Worker-local synthetic fixture: 25 fresh workers per revision, rotated order after warm-up, eight failures with nested ordinary records per worker. Bootstrap is elapsed from worker creation to its first message wait. Diagnostic wall and worker-thread user+system CPU cover the renderer's failure-description phase; the PR #12 TAP output was buffered in the scratch probe to keep generator suspension outside that phase. The probe verified eight failure results on every sample; it does not assert identical diagnostics across revisions.
+
+| Revision | Bootstrap median, ms | Eight descriptions, wall median ms | Eight descriptions, thread CPU median ms |
+|---|---:|---:|---:|
+| PR #12 `1c0db0a` | 34.789 | 2.132 | 2.000 |
+| PR #16 `633b76b` | 34.390 | 5.266 | 4.978 |
+| PR #18 `91f69bb` | 33.671 | 23.171 | 22.927 |
+| Round 11 `e8f17fe` | 35.615 | 25.766 | 25.967 |
+
+On this failure-heavy workload, the candidate's diagnostic-thread CPU median exceeds PR #16 by 20.989 ms per eight descriptions and PR #18 by 3.040 ms; bootstrap marginal medians differ by 1.225 and 1.943 ms, respectively. This separates where the synthetic overhead lands, not how much of the real suite's wall-time gap it explains. More representative worker measurements should instrument the actual audited fixture events and separate brand rejection, projection and encoding before attributing that gap or deferring more startup work.
+
+### Final standalone benchmark — Round 11
+
+Single `npm run bench` invocation after the paired suite check. Node 24.24.0, CPUs 0–3. Medians and observed ranges in milliseconds.
+
+| Operation | Median (min–max), ms |
+|---|---:|
+| eval both suites | 120.971504 (117.287511–139.270315) |
+| eval concurrent scripted pair | 110.172468 (105.210636–113.952894) |
+| diffRuns | 0.007340 (0.006569–0.012649) |
+| store list | 0.083292 (0.075536–0.103574) |
+| store get | 0.024735 (0.023160–0.056734) |
+| HTTP runs | 0.803377 (0.623375–1.410502) |
+| HTTP diff | 0.498956 (0.415567–0.620561) |
+| HTTP run | 0.609783 (0.544480–0.939739) |
+| HTTP static | 0.348030 (0.281739–0.560442) |
+| isolated AST lookup | 0.187690 (0.179722–0.287969) |
+| scripted starter syntax check | 0.099953 (0.091311–0.189397) |
+| scripted starter fixture test | 2.142117 (1.957793–2.622010) |
+| scripted syntax check | 0.091431 (0.080936–0.242848) |
+| scripted fixture test | 1.350419 (1.308335–1.526447) |
+| scripted syntax check (native reference) | 26.076208 (23.734397–28.771418) |
+| scripted fixture test (native reference) | 74.546953 (68.281151–85.050038) |
+| workspace create + close | 0.636000 (0.573218–0.800916) |
+| host-realm fixture test | 41.008929 (38.929472–54.533882) |
+| host-realm fixture test (native reference) | 286.381214 (274.673657–324.303434) |
+| fixture translation + V8 compilation | 0.003681 (0.003302–0.004769) |
+| patch generation | 0.021671 (0.014657–0.174008) |
+| HTTP empty favicon round trip | 0.162380 (0.113937–0.322259) |
+
+Checks: 64 passed on Node 24.24.0 and Node 22.12.0. Typecheck, build, and benchmark exited zero. In addition to the seven Round 10 cases listed above, the reviewer matrix returned `unverified` for emptied read snippet content with nonempty output and a dropped grep snippet with complete output (direct, loaded store, CLI exit 0, HTTP 200). Genuine empty-file and full-grep controls remained `equal`. Both fresh suites stayed 8/8 equal; pass outcomes were 5/8 and 7/8. No visual check was performed.
 
 ## Per-hot-spot closure (historical Iteration 4)
 
