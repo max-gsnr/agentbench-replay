@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { diffRuns } from '../src/harness/diff.js';
 import { decodeAction } from '../src/harness/providers.js';
-import { runEval } from '../src/harness/runner.js';
+import { runEval, runScriptedPair } from '../src/harness/runner.js';
 import { readRun } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { suite } from '../src/tasks/suite.js';
@@ -103,6 +103,32 @@ test('bundled native TAP and fresh reruns agree on the first divergence for ever
   assert.deepEqual(comparison.tasks.map(task => [task.taskId, task.firstDivergence]), suite.map(task => [task.id, null]));
 });
 
+test('concurrent scripted pair preserves the sequential results and metrics', async () => {
+  const [baseline, ast] = await runScriptedPair();
+  assert.deepEqual([baseline.config.id, ast.config.id], ['baseline-grep-v1', 'ast-lsp-v2']);
+  for (const run of [baseline, ast]) {
+    const serial = await runEval(run.config.id);
+    const withoutWallClock = (tasks: typeof run.tasks) => tasks.map(({ latencyMs: _, turns, ...task }) => ({
+      ...task, turns: turns.map(({ latencyMs: _, ...turn }) => turn),
+    }));
+    assert.deepEqual(withoutWallClock(run.tasks), withoutWallClock(serial.tasks));
+  }
+});
+
+test('cached starter trees never hide a workspace edit', async () => {
+  const workspace = await Workspace.create(suite[0], true);
+  try {
+    const search = (query: string) => workspace.run('ast_chunk_search', { query });
+    const prior = await search('get');
+    assert.match(prior.output, /get\(/);
+    assert.deepEqual(await search('get'), prior);
+    const edit = await workspace.run('apply_edit', { file: 'main.mjs', match: '  get(key) {', replacement: '  fetchEntry(key) {' });
+    assert.equal(edit.exitCode, 0);
+    assert.equal((await search('get')).output, 'No matching declarations');
+    assert.match((await search('fetchEntry')).output, /fetchEntry\(/);
+  } finally { await workspace.close(); }
+});
+
 test('test signatures detect changed TAP results and test execution errors', async () => {
   const bundled = await readRun('runs/baseline-grep-v1.json');
   const [task] = bundled.tasks;
@@ -115,6 +141,60 @@ test('test signatures detect changed TAP results and test execution errors', asy
   assert.equal(firstDivergence({ output: '[output truncated]' }), turn.step);
   assert.equal(firstDivergence({ exitCode: 124 }), turn.step);
   assert.equal(firstDivergence({ testStatus: 'failed' }), turn.step);
+});
+
+test('replay detects changed assertion data with the same failing test name', async () => {
+  const bundled = await readRun('runs/ast-lsp-v2.json');
+  const task = bundled.tasks.find(({ passed }) => !passed)!;
+  const turn = task.turns.at(-1)!;
+  assert.match(turn.output, /^  actual: true$/m);
+  const original = { ...bundled, tasks: [task] };
+  const comparison = (output: string) => diffRuns(original, {
+    ...original, tasks: [{ ...task, turns: [...task.turns.slice(0, -1), { ...turn, output }] }],
+  }).tasks[0].firstDivergence;
+  assert.equal(comparison(turn.output.replace(/^  actual: true$/m, '  actual: false')), turn.step);
+  assert.equal(comparison(turn.output.replace(/duration_ms: [\d.]+/g, 'duration_ms: 300')
+    .replace(/(    at .*?)node:internal/g, '$1runtime')), null);
+});
+
+test('replay ignores Node TAP runtime fields but preserves assertion details at either indentation', async () => {
+  const run = await readRun('runs/ast-lsp-v2.json');
+  const task = run.tasks.find(({ passed }) => !passed)!;
+  const turn = task.turns.at(-1)!;
+  const recording = (output: string) => ({
+    ...run, tasks: [{ ...task, turns: [...task.turns.slice(0, -1), { ...turn, output }] }],
+  });
+  const output = [
+    'TAP version 13',
+    'not ok 1 - checks result',
+    '  ---',
+    '  duration_ms: 1.5',
+    "  type: 'test'",
+    "  location: '/tmp/workspace-a/main.test.mjs:4:1'",
+    '  error: |-',
+    '    different values',
+    '  expected: 3',
+    '  actual:',
+    "    location: 'unexpected value'",
+    '  stack: |-',
+    '    at TestContext.run (/tmp/workspace-a/main.test.mjs:7:10)',
+    '  ...',
+    '1..1',
+    '# tests 1',
+    '# pass 0',
+    '# fail 1',
+  ].join('\n');
+  const runtimeOnly = output.replace('1.5', '300').replace("'test'", "'suite'")
+    .replaceAll('workspace-a', 'workspace-b').replace('TestContext.run', 'TestContext.other');
+  const deeperIndent = (tap: string) => tap.replace(/^  (?!---$|\.\.\.$)(?=\S|  )/gm, '    ');
+  for (const format of [(tap: string) => tap, deeperIndent]) {
+    const firstDivergence = (other: string) =>
+      diffRuns(recording(format(output)), recording(format(other))).tasks[0].firstDivergence;
+    assert.equal(firstDivergence(runtimeOnly), null);
+    assert.equal(firstDivergence(runtimeOnly.replace('unexpected value', 'other actual value')), turn.step);
+    assert.equal(firstDivergence(runtimeOnly.replace('expected: 3', 'expected: 4')), turn.step);
+    assert.equal(firstDivergence(runtimeOnly.replace('different values', 'different error')), turn.step);
+  }
 });
 
 test('equivalent reruns ignore runtime noise; invalid selections and provider actions are rejected', async () => {

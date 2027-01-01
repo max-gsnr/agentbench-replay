@@ -4,7 +4,7 @@ import { availableParallelism } from 'node:os';
 import { readFile } from 'node:fs/promises';
 import { createTwoFilesPatch } from 'diff';
 import { diffRuns } from '../src/harness/diff.js';
-import { runEval } from '../src/harness/runner.js';
+import { runEval, runScriptedPair } from '../src/harness/runner.js';
 import { RunStore } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { createApp } from '../src/server/index.js';
@@ -74,6 +74,11 @@ try {
     assert.equal(astRun.tasks.filter(task => task.passed).length, 7);
     recordWork([baselineRun, astRun]);
   });
+  await measure('eval concurrent scripted pair', 5, 1, async () => {
+    const [baselineRun, astRun] = await runScriptedPair();
+    assert.equal(baselineRun.tasks.filter(task => task.passed).length, 5);
+    assert.equal(astRun.tasks.filter(task => task.passed).length, 7);
+  });
   await measure('diffRuns', 11, 500, () => diffRuns(left, right));
   await measure('store list', 11, 20, () => store.list());
   await measure('store get', 11, 20, () => store.get(a));
@@ -95,10 +100,10 @@ try {
     await measure('isolated AST lookup', 11, 20, async () => {
       assert.equal((await workspace.run('ast_chunk_search', { query })).exitCode, 0);
     });
-    await measure('isolated syntax check', 11, 1, async () => {
+    await measure('scripted starter syntax check', 11, 1, async () => {
       assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
     });
-    await measure('isolated fixture test', 11, 1, async () => {
+    await measure('scripted starter fixture test', 11, 1, async () => {
       assert.equal((await workspace.run('run_tests', {})).testStatus, 'failed');
     });
     for (const edit of edits) assert.equal((await workspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
@@ -165,7 +170,7 @@ try {
     workerLoadsTypeScript: process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1',
     results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
       ...timings, ...(baseline[name] ? { baselineMedianMs: baseline[name], speedup: baseline[name] / timings.medianMs } : {}),
-      ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], iteration2Speedup: iteration1[name] / timings.medianMs } : {}),
+      ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], speedupVsIteration1: iteration1[name] / timings.medianMs } : {}),
     }])),
     medianSummedToolMs: Object.fromEntries(Object.entries(evalWork).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
     medianToolCalls: Object.fromEntries(Object.entries(evalCalls).map(([tool, [_, ...samples]]) => [tool, median(samples)])),

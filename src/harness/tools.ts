@@ -9,6 +9,7 @@ import type { EvalTask, ToolName, TraceTurn } from '../types.js';
 import { compileFixture, runFixture } from './fixture-vm.js';
 import { scriptedEdit, suite } from '../tasks/suite.js';
 import { TestWorker } from './test-worker.js';
+import { stableTap } from './tap.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
@@ -19,6 +20,10 @@ const vmFixtures = new Set([
   'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
   'sql-builder-escape', 'async-dag-scheduler',
 ]);
+export function prestartsTestWorker(task: EvalTask) {
+  return suite.includes(task) && !vmFixtures.has(task.id) &&
+    process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1' && process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1';
+}
 const resolverSource = /^import ts from 'typescript';\n/;
 const resolverParse = /const tree = ts\.createSourceFile\(from, source, ts\.ScriptTarget\.Latest, true\);\n  return tree\.statements\.filter\(node => ts\.isImportDeclaration\(node\) && ts\.isStringLiteral\(node\.moduleSpecifier\)\)\n    \.map\(node => resolveImport\(from, node\.moduleSpecifier\.text, files\)\);/;
 
@@ -26,6 +31,22 @@ function parseImportSpecifiers(file: string, source: string): string[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   return tree.statements.flatMap(node =>
     ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) ? [node.moduleSpecifier.text] : []);
+}
+
+const starterTrees = new WeakMap<EvalTask, Map<string, ts.SourceFile>>();
+
+function searchTree(file: string, source: string, task?: EvalTask) {
+  if (!task || source !== task.files[file]) return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let trees = starterTrees.get(task);
+  if (!trees) {
+    trees = new Map();
+    starterTrees.set(task, trees);
+  }
+  const existing = trees.get(file);
+  if (existing?.text === source) return existing;
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  trees.set(file, tree);
+  return tree;
 }
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
@@ -97,8 +118,7 @@ export class Workspace {
       await mkdir(join(cwd, 'node_modules'));
       await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
       const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
-      if (workspace.scripted && !vmFixtures.has(task.id) && workspace.useFastTests() &&
-          process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1') workspace.worker = new TestWorker();
+      if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker();
       return workspace;
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
@@ -131,7 +151,8 @@ export class Workspace {
   }
 
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
-    const ok = (output: string, context?: TraceTurn['context']): Result => ({ output, exitCode: 0, context });
+    const ok = (output: string, context?: TraceTurn['context']): Result =>
+      context === undefined ? { output, exitCode: 0 } : { output, exitCode: 0, context };
     const read = (file: string) => readFile(join(this.cwd, file), 'utf8');
     try {
       switch (name) {
@@ -156,7 +177,7 @@ export class Workspace {
           if (!args.query) throw new Error('Query required');
           const matches: TraceTurn['context'] = [];
           for (const file of this.paths) {
-            const tree = ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+            const tree = searchTree(file, await read(file), this.scripted);
             const visit = (node: ts.Node) => {
               if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ||
                    ts.isVariableDeclaration(node) || ts.isFunctionExpression(node)) &&
@@ -198,14 +219,19 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
-          if (this.scripted && this.useFastTests()) {
+          let audited = false;
+          if (this.scripted) {
             const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
-            if (tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source)) {
+            audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
+            if (audited && this.useFastTests()) {
               const starterDag = this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
               if (vmFixtures.has(this.scripted.id) && !starterDag) {
-                try { return await runFixture(source, tests); }
+                try {
+                  const result = await runFixture(source, tests);
+                  if (result.exitCode === 0) return { ...result, output: stableTap(result.output) };
+                }
                 catch { /* Unsupported fixture: use the native test runner. */ }
-              } else {
+              } else if (!starterDag) {
                 let testDir = this.cwd;
                 let parser: typeof parseImportSpecifiers | undefined;
                 if (this.scripted.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1' &&
@@ -238,7 +264,7 @@ export class Workspace {
                 }
                 const passed = code === 0 && summary.passed();
                 return { exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed',
-                  output: output.replaceAll(testDir, '<workspace>').replaceAll(this.cwd, '<workspace>').trimEnd() +
+                  output: stableTap(output.replaceAll(testDir, '<workspace>').replaceAll(this.cwd, '<workspace>')) +
                     (truncated ? '\n[output truncated]' : '') + (code === 124 ? '\n[command timed out]' : '') };
               }
             }
@@ -250,7 +276,8 @@ export class Workspace {
             '--test', '--experimental-test-isolation=none', '--test-reporter=tap', 'main.test.mjs',
           ], this.cwd, summary.collect);
           const passed = result.exitCode === 0 && summary.passed();
-          return { ...result, exitCode: passed ? 0 : result.exitCode || 1, testStatus: passed ? 'passed' : 'failed' };
+          return { ...result, output: audited ? stableTap(result.output) : result.output,
+            exitCode: passed ? 0 : result.exitCode || 1, testStatus: passed ? 'passed' : 'failed' };
         }
       }
     } catch (error) {
