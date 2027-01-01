@@ -5,6 +5,7 @@ import { diffRuns } from '../harness/diff.js';
 import { isConfig, runEval, selectTasks } from '../harness/runner.js';
 import { RunStore } from '../harness/store.js';
 import { suite } from '../tasks/suite.js';
+import { FileCache } from '../file-cache.js';
 
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -49,6 +50,36 @@ function json(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value));
 }
 
+class ReplayResponses {
+  private readonly entries = new Map<string, { inputs: WeakRef<object>[]; body: Buffer }>();
+  private bytes = 0;
+
+  send(res: ServerResponse, key: string, inputs: readonly object[], value: () => unknown) {
+    const cached = this.entries.get(key);
+    const match = cached && cached.inputs.length === inputs.length &&
+      inputs.every((input, index) => input === cached.inputs[index].deref());
+    const body = match ? cached.body : Buffer.from(JSON.stringify(value()));
+    if (cached) this.evict(key);
+    if (body.length <= 8 * 1024 * 1024) {
+      this.entries.set(key, { inputs: match ? cached.inputs : inputs.map(input => new WeakRef(input)), body });
+      this.bytes += body.length;
+      for (const oldest of this.entries.keys()) {
+        if (this.bytes <= 8 * 1024 * 1024 && this.entries.size <= 128) break;
+        this.evict(oldest);
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(body);
+  }
+
+  evict(key: string) {
+    const cached = this.entries.get(key);
+    if (!cached) return;
+    this.bytes -= cached.body.length;
+    this.entries.delete(key);
+  }
+}
+
 async function body(req: IncomingMessage) {
   if (req.headers['content-type']?.split(';', 1)[0] !== 'application/json') throw new RequestError(415, 'Expected application/json');
   let data = '';
@@ -66,7 +97,9 @@ async function body(req: IncomingMessage) {
 
 export function createApp(options: { runsDir?: string; webDir?: string; host?: string } = {}) {
   const store = new RunStore(options.runsDir ?? resolve('runs'));
+  const responses = new ReplayResponses();
   const web = resolve(options.webDir ?? 'web/dist');
+  const assets = new FileCache(path => readFile(path), 8 * 1024 * 1024);
   const host = options.host;
   const hostname = host && hostnameFromAuthority(host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host);
   const configuredHostname = hostname && hostname !== '0.0.0.0' && hostname !== '[::]' ? hostname : undefined;
@@ -80,7 +113,10 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
       const url = new URL(req.url ?? '/', 'http://localhost');
       const path = decodeURIComponent(url.pathname);
       if (path.startsWith('/api/')) validateApiRequest(req, configuredHostname);
-      if (req.method === 'GET' && path === '/api/runs') return json(res, 200, await store.list());
+      if (req.method === 'GET' && path === '/api/runs') {
+        const summaries = await store.list();
+        return responses.send(res, path, summaries, () => summaries);
+      }
       if (req.method === 'GET' && path === '/api/tasks') {
         return json(res, 200, suite.map(({ id, title, description }) => ({ id, title, description })));
       }
@@ -105,16 +141,23 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
       }
       if (req.method === 'GET' && path.startsWith('/api/runs/')) {
         const run = await store.get(path.slice('/api/runs/'.length));
-        if (!run) throw new RequestError(404, 'Run not found');
-        return json(res, 200, run);
+        if (!run) {
+          responses.evict(path);
+          throw new RequestError(404, 'Run not found');
+        }
+        return responses.send(res, path, [run], () => run);
       }
       if (req.method === 'GET' && path === '/api/diff') {
         const a = url.searchParams.get('a');
         const b = url.searchParams.get('b');
         if (!a || !b) throw new RequestError(400, 'Specify both a and b');
         const [left, right] = await Promise.all([store.get(a), store.get(b)]);
-        if (!left || !right) throw new RequestError(404, 'Run not found');
-        return json(res, 200, diffRuns(left, right));
+        const key = path + '?' + new URLSearchParams({ a, b });
+        if (!left || !right) {
+          responses.evict(key);
+          throw new RequestError(404, 'Run not found');
+        }
+        return responses.send(res, key, [left, right], () => diffRuns(left, right));
       }
       if (path.startsWith('/api/')) throw new RequestError(404, 'Endpoint not found');
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new RequestError(405, 'Method not allowed');
@@ -125,7 +168,7 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
       const file = resolve(web, '.' + (path === '/' ? '/index.html' : path));
       if (!file.startsWith(web + sep) || !Object.hasOwn(mime, extname(file))) throw new RequestError(404, 'File not found');
       let content;
-      try { content = await readFile(file); }
+      try { content = await assets.get(file); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new RequestError(404, 'File not found; build the web UI first');
         throw error;

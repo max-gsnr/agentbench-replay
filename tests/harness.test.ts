@@ -3,6 +3,7 @@ import test from 'node:test';
 import { diffRuns } from '../src/harness/diff.js';
 import { decodeAction } from '../src/harness/providers.js';
 import { runEval } from '../src/harness/runner.js';
+import { readRun } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { suite } from '../src/tasks/suite.js';
 
@@ -72,6 +73,8 @@ test('recorded trajectories exercise all tools and produce 5/8 vs. 7/8 plus real
   const [a, b] = await Promise.all([runEval('baseline-grep-v1'), runEval('ast-lsp-v2')]);
   assert.equal(a.tasks.filter(task => task.passed).length, 5);
   assert.equal(b.tasks.filter(task => task.passed).length, 7);
+  assert.deepEqual(a.tasks.map(task => task.taskId), suite.map(task => task.id));
+  assert.deepEqual(b.tasks.map(task => task.taskId), suite.map(task => task.id));
   const comparison = diffRuns(a, b);
   assert.equal(comparison.metrics.delta.passAt1, .25);
   assert.equal(comparison.tasks.filter(task => task.outcome === 'improved').length, 3);
@@ -91,6 +94,27 @@ test('recorded trajectories exercise all tools and produce 5/8 vs. 7/8 plus real
   const disjoint = diffRuns({ ...a, tasks: [different] }, { ...b, tasks: b.tasks.slice(1) });
   assert.deepEqual(disjoint.tasks, []);
   assert.equal(disjoint.metrics.delta.avgTokens, 0);
+});
+
+test('bundled native TAP and fresh reruns agree on the first divergence for every task', async () => {
+  const config = 'baseline-grep-v1';
+  const [bundled, fresh] = await Promise.all([readRun('runs/' + config + '.json'), runEval(config)]);
+  const comparison = diffRuns(bundled, fresh);
+  assert.deepEqual(comparison.tasks.map(task => [task.taskId, task.firstDivergence]), suite.map(task => [task.id, null]));
+});
+
+test('test signatures detect changed TAP results and test execution errors', async () => {
+  const bundled = await readRun('runs/baseline-grep-v1.json');
+  const [task] = bundled.tasks;
+  const turn = task.turns.at(-1)!;
+  const original = { ...bundled, tasks: [task] };
+  const firstDivergence = (changes: Partial<typeof turn>) => diffRuns(original, {
+    ...original, tasks: [{ ...task, turns: [...task.turns.slice(0, -1), { ...turn, ...changes }] }],
+  }).tasks[0].firstDivergence;
+  assert.equal(firstDivergence({ output: turn.output.replace(/^ok 1 - /m, 'not ok 1 - ') }), turn.step);
+  assert.equal(firstDivergence({ output: '[output truncated]' }), turn.step);
+  assert.equal(firstDivergence({ exitCode: 124 }), turn.step);
+  assert.equal(firstDivergence({ testStatus: 'failed' }), turn.step);
 });
 
 test('equivalent reruns ignore runtime noise; invalid selections and provider actions are rejected', async () => {

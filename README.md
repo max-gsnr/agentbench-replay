@@ -35,6 +35,10 @@ npm run cli -- run --config openai-compatible --task lru-ttl-cache --trust-provi
 
 Live model runs send fixture context, outputs, and proposed changes to the configured endpoint. The CLI flag explicitly authorizes executing model-written code. Only use it with a trusted provider in an isolated environment, such as a disposable VM with no sensitive files. Temporary directories and Node's permission limits are not a security sandbox. The web endpoint only accepts the two bundled scripted agents.
 
+## Performance check
+
+Run `npm run bench` after installing dependencies. It runs both scripted suites, exercises the store and a temporary loopback HTTP server, and prints per-sample timings, medians, and speedups against the recorded baseline. No API key or prebuilt web app is needed. See [the performance decision log](PERF_DECISION_LOG.md) for the methodology, measured limits, and trade-offs.
+
 ## Architecture
 
 - `src/tasks/`: synthetic starter files and unchanged Node test fixtures; the scripted policies carry predetermined candidate patches.
