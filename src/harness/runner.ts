@@ -29,7 +29,7 @@ export function selectTasks(ids?: string[]) {
 const estimatedCost = 0.0000015;
 
 async function runTask(task: EvalTask, config: ConfigId, provider?: ReturnType<typeof openAIProvider>): Promise<TaskTrace> {
-  const workspace = await Workspace.create(task);
+  const workspace = await Workspace.create(task, config !== 'openai-compatible');
   const turns: TraceTurn[] = [];
   let passed = false;
   async function perform({ tool, args, thought, usage }: AgentAction, providerMs = 0) {

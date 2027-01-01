@@ -4,9 +4,38 @@
 
 ## Goal and result
 
-Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening subprocess boundaries, or serving stale on-disk recordings. The target was **100×**. The measured end-to-end suite speedup was **1.76×**, and the largest measured speedup was **10.35×** on warm store reads. These are elapsed-time measurements, not CPU, energy, or memory savings.
+Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×**. Iteration 2 reached **2.77×** end-to-end versus baseline. These are elapsed-time measurements, not CPU, energy, or memory savings.
 
 ## Before and after
+
+### Iteration 2 (VM fast path and pre-serialized HTTP)
+
+Same Node.js 24.24.0 and four-CPU host and batch sizes as Iteration 1 for matching rows. `npm run bench` prints ratios against both historical runs; `AGENTBENCH_SUBPROCESS_TESTS=1 npm run bench` forces native syntax and test subprocesses for the whole run. The default benchmark additionally performs same-process, same-edited-fixture comparisons against the native paths.
+
+| Operation | Baseline ms | Iteration 1 ms | Iteration 2 ms | Iteration 1 / 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Both scripted 8-task suites | 2045.530170 | 1159.342276 | 738.127342 | 1.571× |
+| Diff of bundled runs | 0.019294456 | 0.004599892 | 0.006326640 | 0.727× |
+| Store: list | 0.618233300 | 0.093601550 | 0.080374400 | 1.165× |
+| Store: get | 0.270410750 | 0.026116550 | 0.025824850 | 1.011× |
+| HTTP: GET /api/runs | 2.060166050 | 0.933998500 | 0.860148600 | 1.086× |
+| HTTP: GET /api/diff | 1.232783800 | 1.018515050 | 0.610714000 | 1.668× |
+| HTTP: GET /api/runs/:id | 1.094377500 | 0.759754800 | 0.672212000 | 1.130× |
+| HTTP: GET /favicon.svg | 0.555908900 | 0.481411350 | 0.372955950 | 1.291× |
+| Isolated native syntax check (unchanged starter) | — | 36.214495 | 41.198011 | 0.879× |
+| Isolated native fixture test (unchanged starter) | — | 74.135098 | 69.817943 | 1.062× |
+
+The pure diff, store and static asset implementations were unchanged in Iteration 2; differences in those rows show between-run variation. The HTTP comparison also avoids recomputing a diff on a hit. These runs do not isolate the precise savings attributable to transport, response serialization, or comparison.
+
+| Decision and goal | Problem and reason | Risk and remedy |
+| --- | --- | --- |
+| Compile the trusted scripted source as a V8 script for syntax diagnostics | Same edited file: **0.225583 ms** including disk read and eligibility check, versus **43.387007 ms** using the native subprocess. For the audited module shape only, replace known static imports and remove declaration exports before compilation. | This is not a general ESM parser. Unknown source, unsupported syntax, or compilation failure goes to native `node --check`, preserving its exact diagnostics. The opt-out also uses the native parser. |
+| Execute six audited bundled fixtures in fresh VM contexts | The same edited cache fixture took **1.617622 ms** versus **78.112433 ms** native. The test harness runs the existing callbacks, including promise-returning ones, and emits the required TAP version, test names/statuses, and counts. | `node:vm` is not a security boundary or full `node:test` implementation. Only explicitly eligible bundled scripted sources and unchanged test bytes may enter it; all model/custom code and other fixtures remain native. Unsupported registration or compilation falls back. The JSON Patch fixture needs a native `structuredClone` realm and the AST resolver needs TypeScript-created arrays; parity tests exposed both issues, so those fixtures stay native instead of changing assertion semantics. Node-specific diagnostics and TAP timing are not byte-identical; use `AGENTBENCH_SUBPROCESS_TESTS=1` for the full native reporter. |
+| Cache serialized HTTP responses after metadata validation | Repeated list/get/diff calls can reuse serialized buffers; diff hits also skip diff generation. Match inputs by ordered object identity from the existing metadata-validating store, including all summaries for a list. | No cache hit bypasses a store read/validation or Host/Origin checks. Missing files are still missing, and an external overwrite changes the object identity. Use weak identity references, an 8 MiB buffer budget, and a 128-entry cap; oversized bodies are sent but not cached. Regression tests warm all three endpoints, then overwrite and remove a recording externally. |
+
+**Remaining measured costs.** Creating and closing one workspace (including staging two files and creating the dependency link): **0.802022 ms**; known-source translation plus V8 compilation: **0.005829 ms**; unified patch creation for the cache fixture (line comparison plus rendering): **0.023046 ms**; a full loopback HTTP request/response against the empty 204 favicon route: **0.206811 ms**. The last includes client/server JS and TCP, not a separately timed syscall floor. The diff probe does not isolate the library's LCS portion. These are measured component costs, not additive lower bounds. Median summed tool times across both suites were **881 ms** tests, **63 ms** edits, **30 ms** AST lookup, **24 ms** diagnostics, **11 ms** reads and **8 ms** grep; they overlap across workers. The two native-only fixture types still account for four native test invocations across the suites, so improving or amortizing their startup is the next experiment. A native edited test in this run takes longer than the entire **20.455302 ms** 100× budget at the median; this does not prove further improvement is impossible.
+
+### Iteration 1 (historical)
 
 Node.js 24.24.0; Linux 6.8.0-1060-aws; Intel Xeon, four available CPUs. Each number is the median; ratios use unrounded values. A higher ratio is better. The worker-only and cache rounds are separate runs on the same machine, not paired experiments; variation in unchanged paths is a noise check, not a speedup attribution.
 
@@ -37,7 +66,7 @@ To measure a fresh baseline on the same machine, create a separate worktree at `
 | Keep native Node test and syntax subprocesses (`src/harness/tools.ts`) | The final probes measured 74.135 ms for one isolated fixture test and 36.214 ms for one isolated syntax check. Preserving real TAP, Node parser semantics, and process termination is more important than substituting faster but incompatible execution. | Startup remains recurrent; in-process execution would change process isolation, environment, module state, and how timers/failures terminate. | Benchmark a dedicated persistent worker only after proving it can preserve these contracts, or an explicit fixture-only fast path with reference TAP and diagnostic comparisons. Do not use `node:vm` as a replacement protection boundary. |
 | Do not add a TypeScript compiler/lib cache or a second in-memory workspace | Diagnostics are Node `--check`, not a TypeScript program, and AST lookup constructs individual source trees; there is no compiler lib load to reuse. The fixture tests execute real files, so filesystem content must remain authoritative. | Switching parsers could silently accept/reject different syntax. A second file map risks stale reads or edits diverging from what the child executes. | If diagnostics become a measured priority, compare outputs against the Node parser; if I/O grows, benchmark safe file staging and cache only data with reliable invalidation. |
 
-## Measured limits—not a proof of global optimality
+## Iteration 1 measured limits—not a proof of global optimality
 
 - The final two-suite wall median was **1159.342276 ms**; the historical 100× budget is **20.455302 ms**. At least one real fixture test is required for each suite, and the measured **single** isolated fixture-test median was **74.135098 ms** (its samples are printed by the benchmark). That single-operation median already exceeds the entire 100× budget on this machine using the current execution path. It is an empirical constraint, not a universal lower bound or an assertion that every task takes the same time.
 - Median summed per-tool durations across both suites: **2020 ms** fixture tests, **367 ms** syntax checks, **110 ms** edits and patch creation combined, **27 ms** AST lookup, **14 ms** file reads, **5 ms** grep, **0 ms** file listing at the recorded 1 ms resolution. These are medians of sums of per-turn wall times that overlap across workers. They do not add up to elapsed time. The test probe includes V8 startup, Node's test infrastructure, test execution, and output collection; it does **not** separately time those components. The edit measurement includes diff generation; it is not a standalone LCS measurement.

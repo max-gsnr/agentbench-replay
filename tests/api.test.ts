@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/server/index.js';
+import { writeRun } from '../src/harness/store.js';
 
 test('HTTP API lists tasks, runs and compares real traces, and handles empty and invalid requests', async t => {
   const folder = await mkdtemp(join(tmpdir(), 'agentbench-api-test-'));
@@ -66,4 +67,19 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   assert.deepEqual(JSON.parse(await readFile(join(folder, 'runs', a.id + '.json'), 'utf8')), a);
   const diff = await (await get('/api/diff?a=' + a.id + '&b=' + b.id)).json();
   assert.equal(diff.tasks[0].outcome, 'regressed');
+
+  const runPath = '/api/runs/' + b.id;
+  const diffPath = '/api/diff?a=' + a.id + '&b=' + b.id;
+  assert.deepEqual(await (await get('/api/runs')).json(), summary);
+  assert.deepEqual(await (await get(runPath)).json(), b);
+  assert.deepEqual(await (await get(diffPath)).json(), diff);
+  const file = join(folder, 'runs', b.id + '.json');
+  await writeRun(file, { ...b, tasks: b.tasks.map((task: { passed: boolean }) => ({ ...task, passed: true })) }, true);
+  assert.equal((await (await get('/api/runs')).json()).find((run: { id: string }) => run.id === b.id).passedCount, 1);
+  assert.equal((await (await get(runPath)).json()).tasks[0].passed, true);
+  assert.equal((await (await get(diffPath)).json()).tasks[0].outcome, 'both_passed');
+  await rm(file);
+  assert.equal((await get(runPath)).status, 404);
+  assert.equal((await get(diffPath)).status, 404);
+  assert.equal((await (await get('/api/runs')).json()).length, 1);
 });

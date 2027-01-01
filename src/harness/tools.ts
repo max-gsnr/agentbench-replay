@@ -6,11 +6,18 @@ import { dirname, join } from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
+import { compileFixture, runFixture } from './fixture-vm.js';
+import { scriptedEdit, suite } from '../tasks/suite.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
+// Fixtures requiring host-realm APIs keep the native runner.
+const vmFixtures = new Set([
+  'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
+  'sql-builder-escape', 'async-dag-scheduler',
+]);
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus'> & { context?: TraceTurn['context'] };
 
@@ -66,9 +73,9 @@ function node(args: string[], cwd: string, onStdout?: (text: string) => void): P
 }
 
 export class Workspace {
-  private constructor(private readonly cwd: string, private readonly paths: string[]) {}
+  private constructor(private readonly cwd: string, private readonly paths: string[], private readonly scripted?: EvalTask) {}
 
-  static async create(task: EvalTask) {
+  static async create(task: EvalTask, scripted = false) {
     const cwd = await mkdtemp(join(tmpdir(), 'agentbench-'));
     const paths = Object.keys(task.files);
     try {
@@ -78,7 +85,7 @@ export class Workspace {
       }
       await mkdir(join(cwd, 'node_modules'));
       await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
-      return new Workspace(cwd, paths);
+      return new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
       throw error;
@@ -87,6 +94,20 @@ export class Workspace {
 
   close() {
     return rm(this.cwd, { recursive: true, force: true });
+  }
+
+  private trustedSource(source: string) {
+    const task = this.scripted;
+    if (!task) return false;
+    return (['baseline-grep-v1', 'ast-lsp-v2'] as const).some(config => {
+      let expected = task.files['main.mjs'];
+      for (const { match, replacement } of scriptedEdit(task.id, config).edits) {
+        const index = expected.indexOf(match);
+        if (index < 0 || expected.indexOf(match, index + 1) >= 0) return false;
+        expected = expected.slice(0, index) + replacement + expected.slice(index + match.length);
+      }
+      return source === expected;
+    });
   }
 
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
@@ -130,8 +151,18 @@ export class Workspace {
           return ok(matches.map(match => match.file + ' · ' + match.label + '\n' + match.content).join('\n\n') || 'No matching declarations', matches);
         }
         case 'lsp_diagnostics': {
+          const output = 'Node syntax check: no diagnostics in main.mjs';
+          if (this.scripted && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1') {
+            const source = await read('main.mjs');
+            if (this.trustedSource(source)) {
+              try {
+                compileFixture(source, 'main.mjs');
+                return ok(output);
+              } catch { /* Let the native ESM parser report errors. */ }
+            }
+          }
           const result = await node(['--check', 'main.mjs'], this.cwd);
-          return { ...result, output: result.output || 'Node syntax check: no diagnostics in main.mjs' };
+          return { ...result, output: result.output || output };
         }
         case 'apply_edit': {
           if (args.file !== 'main.mjs' || !args.match || typeof args.replacement !== 'string' || args.replacement.length > 24_000) {
@@ -147,6 +178,13 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
+          if (this.scripted && vmFixtures.has(this.scripted.id) && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1') {
+            const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
+            if (tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source)) {
+              try { return await runFixture(source, tests); }
+              catch { /* Unsupported fixture: use the native test runner. */ }
+            }
+          }
           const summary = tapSummary();
           const result = await node([
             '--disable-warning=ExperimentalWarning', permissionFlag,

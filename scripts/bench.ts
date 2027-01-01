@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { availableParallelism } from 'node:os';
 import { readFile } from 'node:fs/promises';
+import { createTwoFilesPatch } from 'diff';
 import { diffRuns } from '../src/harness/diff.js';
 import { runEval } from '../src/harness/runner.js';
 import { RunStore } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { createApp } from '../src/server/index.js';
-import { suite } from '../src/tasks/suite.js';
+import { scriptedEdit, suite } from '../src/tasks/suite.js';
+import { compileFixture } from '../src/harness/fixture-vm.js';
 import type { EvalRun } from '../src/types.js';
 
 const store = new RunStore('runs');
@@ -19,6 +21,7 @@ assert.ok(left && right && left.tasks.length === 8 && right.tasks.length === 8);
 const results: Record<string, { medianMs: number; samplesMs: number[] }> = {};
 const evalWork: Record<string, number[]> = {};
 const baseline = JSON.parse(await readFile(new URL('./bench-baseline.json', import.meta.url), 'utf8')) as Record<string, number>;
+const iteration1 = JSON.parse(await readFile(new URL('./bench-iteration1.json', import.meta.url), 'utf8')) as Record<string, number>;
 
 function median(values: number[]) {
   return values.slice().sort((x, y) => x - y)[Math.floor(values.length / 2)];
@@ -75,7 +78,11 @@ try {
     assert.equal(response.status, 200);
     return response.arrayBuffer();
   });
-  const workspace = await Workspace.create(suite[0]);
+  const fixture = suite[0];
+  const edits = scriptedEdit(fixture.id, a).edits;
+  const before = fixture.files['main.mjs'];
+  const after = edits.reduce((source, edit) => source.replace(edit.match, () => edit.replacement), before);
+  const workspace = await Workspace.create(fixture, true);
   try {
     await measure('isolated syntax check', 11, 1, async () => {
       assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
@@ -83,14 +90,47 @@ try {
     await measure('isolated fixture test', 11, 1, async () => {
       assert.equal((await workspace.run('run_tests', {})).testStatus, 'failed');
     });
+    for (const edit of edits) assert.equal((await workspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
+    await measure('scripted syntax check', 11, 20, async () => {
+      assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
+    });
+    await measure('scripted fixture test', 11, 20, async () => {
+      assert.equal((await workspace.run('run_tests', {})).testStatus, 'passed');
+    });
+    const subprocess = process.env.AGENTBENCH_SUBPROCESS_TESTS;
+    try {
+      process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
+      await measure('scripted syntax check (native reference)', 11, 1, async () => {
+        assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
+      });
+      await measure('scripted fixture test (native reference)', 11, 1, async () => {
+        assert.equal((await workspace.run('run_tests', {})).testStatus, 'passed');
+      });
+    } finally {
+      if (subprocess === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+      else process.env.AGENTBENCH_SUBPROCESS_TESTS = subprocess;
+    }
   } finally {
     await workspace.close();
   }
+  await measure('workspace create + close', 11, 10, async () => {
+    const workspace = await Workspace.create(fixture);
+    await workspace.close();
+  });
+  await measure('fixture translation + V8 compilation', 11, 100, () => compileFixture(after, 'main.mjs'));
+  await measure('patch generation', 11, 100, () => createTwoFilesPatch('a/main.mjs', 'b/main.mjs', before, after, '', ''));
+  await measure('HTTP empty favicon round trip', 11, 20, async () => {
+    const response = await fetch('http://127.0.0.1:' + address.port + '/favicon.ico');
+    assert.equal(response.status, 204);
+    await response.arrayBuffer();
+  });
   console.log(JSON.stringify({
     node: process.version,
     parallelism: availableParallelism(),
+    subprocessOnly: process.env.AGENTBENCH_SUBPROCESS_TESTS === '1',
     results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
       ...timings, ...(baseline[name] ? { baselineMedianMs: baseline[name], speedup: baseline[name] / timings.medianMs } : {}),
+      ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], iteration2Speedup: iteration1[name] / timings.medianMs } : {}),
     }])),
     medianSummedToolMs: Object.fromEntries(Object.entries(evalWork).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
   }, null, 2));
