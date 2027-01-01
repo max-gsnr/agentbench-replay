@@ -31,11 +31,12 @@ function describeFailure(error, workspace, nesting) {
     const result = Object.create(null);
     const isError = types.isNativeError(value);
     const array = Array.isArray(value), map = types.isMap(value), set = types.isSet(value);
+    const regexp = types.isRegExp(value), date = types.isDate(value);
     const proto = safely(() => Reflect.getPrototypeOf(value), null);
     const ctor = proto && read(proto, 'constructor');
     const name = typeof ctor === 'function' && !types.isProxy(ctor) ? safely(() => Reflect.get(ctor, 'name'), '') : '';
-    const kind = array ? 'Array' : map ? 'Map' : set ? 'Set' : '';
-    if (isError || map || set || array && name && name !== 'Array') derived++;
+    const kind = array ? 'Array' : map ? 'Map' : set ? 'Set' : regexp ? 'RegExp' : date ? 'Date' : '';
+    if (isError || map || set || regexp || date || array && name && name !== 'Array') derived++;
     const entries = [];
     if (map || set) {
       const iterator = map ? Map.prototype.entries.call(value) : Set.prototype.values.call(value);
@@ -73,11 +74,31 @@ function describeFailure(error, workspace, nesting) {
       }
       return result;
     }
-    if (array && (!name || name === 'Array') && Object.keys(result).every((key, i) => key === String(i))) {
-      return Object.values(result);
+    if (array) {
+      const length = read(value, 'length');
+      const keys = Object.keys(result);
+      if ((!name || name === 'Array') && keys.length === length && keys.every((key, i) => key === String(i))) {
+        return Object.values(result);
+      }
+      if (length > 0 && !Object.hasOwn(result, String(length - 1))) {
+        derived++;
+        result.length = project(length, depth + 1);
+        return { [name || kind]: result };
+      }
+      return name && name !== 'Array' ? { [name]: result } : result;
     }
     if (map || set) return { [name || kind]: { entries, properties: result } };
-    if (array && name && name !== 'Array') return { [name]: result };
+    if (regexp) {
+      const readIntrinsic = key => Object.getOwnPropertyDescriptor(RegExp.prototype, key).get.call(value);
+      const source = project(safely(() => readIntrinsic('source')), depth + 1);
+      const flags = project(safely(() => {
+        const letters = [['hasIndices', 'd'], ['global', 'g'], ['ignoreCase', 'i'], ['multiline', 'm'],
+          ['dotAll', 's'], ['unicode', 'u'], ['unicodeSets', 'v'], ['sticky', 'y']];
+        return letters.filter(([key]) => readIntrinsic(key)).map(([, letter]) => letter).join('');
+      }), depth + 1);
+      return { [name || kind]: { source, flags, properties: result } };
+    }
+    if (date) return { [name || kind]: { time: project(safely(() => Date.prototype.getTime.call(value)), depth + 1), properties: result } };
     return result;
   };
 

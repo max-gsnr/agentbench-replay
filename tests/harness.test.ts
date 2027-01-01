@@ -445,6 +445,48 @@ test('structured assertion diffs retain Array, Map and Set subclass names', asyn
   } finally { await workspace.close(); }
 });
 
+test('structured assertion diffs retain RegExp source and flags and Date timestamps', async () => {
+  const report = async (pattern: string, date: string) => {
+    const result = await runFixture('export function helper() {}', `
+import assert from 'node:assert/strict';
+import test from 'node:test';
+test('pattern', () => assert.throws(() => { throw Error('mismatch'); }, ${pattern}, 'pattern mismatch'));
+test('date', () => assert.deepEqual(new Date(0), new Date(${date}), 'date mismatch'));
+`);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.output, /^# fail 2$/m);
+    return result.output;
+  };
+  const [base, sourceChanged, flagsChanged, dateChanged, invalidDate] = await Promise.all([
+    report('/cycle/i', '1'), report('/other/i', '1'), report('/cycle/', '1'),
+    report('/cycle/i', '2'), report('/cycle/i', 'NaN'),
+  ]);
+  assert.match(base, /source: 'cycle'\n\s+flags: 'i'/);
+  assert.match(sourceChanged, /source: 'other'\n\s+flags: 'i'/);
+  assert.match(flagsChanged, /source: 'cycle'\n\s+flags: ''/);
+  assert.match(base, /time: 1\b/);
+  assert.match(dateChanged, /time: 2\b/);
+  assert.match(invalidDate, /time: NaN\b/);
+});
+
+test('structured assertion diffs distinguish sparse arrays from empty arrays', async () => {
+  const report = async (expected: string) => {
+    const result = await runFixture('export function helper() {}', `
+import assert from 'node:assert/strict';
+import test from 'node:test';
+test('array', () => assert.deepEqual(null, ${expected}, 'array mismatch'));
+`);
+    assert.equal(result.exitCode, 1);
+    return result.output;
+  };
+  const [sparse, empty, huge] = await Promise.all([
+    report('new Array(1)'), report('[]'), report('new Array(2 ** 32 - 1)'),
+  ]);
+  assert.match(sparse, /expected:\n\s+Array:\n\s+length: 1\b/);
+  assert.match(empty, /expected:\n\s+actual:/);
+  assert.match(huge, /expected:\n\s+Array:\n\s+length: 4294967295\b/);
+});
+
 test('hostile failure graphs preserve every result and the summary in native and VM tests', async () => {
   const shapes = [
     'Object.freeze(Error("leaf"))', 'Object.seal(Error("leaf"))', 'Object.preventExtensions(Error("leaf"))',
