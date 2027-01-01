@@ -380,6 +380,19 @@ test('structured replay preserves typed escapes, raw stream bytes and nested err
   assert.match(a.tasks[0].turns[0].output, /leaf sentinel/);
   assert.equal(compare(a, b), null);
   assert.equal(compare(a, changed), 1);
+
+  const assertion = (message: string) => `test('diff with a header-like body line', () => {
+    const nested = new Error(${JSON.stringify(message)});
+    const actual = new Error('outer', { cause: nested });
+    actual.stack += '\\nactual - expected\\nbody text';
+    assert.deepEqual(actual, 0, 'custom title');
+  });`;
+  const [withHeader, movedHeader, changedHeader] = await Promise.all([
+    record(assertion('nested')), record(assertion('nested'), '\n\n\n'), record(assertion('changed')),
+  ]);
+  assert.match(withHeader.tasks[0].turns[0].output, /error: 'custom title'/);
+  assert.equal(compare(withHeader, movedHeader), null);
+  assert.equal(compare(withHeader, changedHeader), 1);
 });
 
 test('structured reporter reads Error accessors on the original instance', async () => {

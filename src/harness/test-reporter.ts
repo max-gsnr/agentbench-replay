@@ -114,13 +114,16 @@ function describeFailure(error, workspace, nesting) {
     if (isError) {
       if (message !== undefined) {
         if (regenerate && result.generatedMessage === true) message = 'Assertion failed';
-        else if (regenerate &&
+        else if (regenerate && message.endsWith('\n') &&
           ['deepStrictEqual', 'strictEqual', 'partialDeepStrictEqual'].includes(result.operator)) {
-          const start = message.lastIndexOf('\n+ actual - expected');
-          if (start >= 0 && message.endsWith('\n') &&
-            /^(?:\n\.\.\. Skipped lines)?\n\n/.test(message.slice(start + '\n+ actual - expected'.length)) &&
-            /^[+-] /m.test(message.slice(start + '\n+ actual - expected'.length))) {
-            message = message.slice(0, start);
+          const header = '\n+ actual - expected';
+          for (let start = message.lastIndexOf(header); start >= 0;
+            start = start === 0 ? -1 : message.lastIndexOf(header, start - 1)) {
+            const suffix = message.slice(start + header.length);
+            if (/^(?:\n\.\.\. Skipped lines)?\n\n/.test(suffix) && /^[+-] /m.test(suffix)) {
+              message = message.slice(0, start);
+              break;
+            }
           }
         }
         result.message = project(message, depth + 1);
