@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runFixture } from '../src/harness/fixture-vm.js';
 import { diffRuns } from '../src/harness/diff.js';
 import { decodeAction } from '../src/harness/providers.js';
 import { runEval, runScriptedPair } from '../src/harness/runner.js';
@@ -438,10 +439,154 @@ test('structured assertion diffs retain Array, Map and Set subclass names', asyn
     assert.equal(result.testStatus, 'failed');
     const report = result.testOutput?.report ?? '';
     for (const name of ['NamedArray', 'NamedMap', 'NamedSet']) {
-      assert.match(report, new RegExp('child: ' + name + '[( ]'));
+      assert.match(report, new RegExp('child:\\n\\s+' + name + ':'));
     }
     assert.doesNotMatch(report, /at .*main\.test\.mjs/);
   } finally { await workspace.close(); }
+});
+
+test('structured assertion diffs retain RegExp source and flags and Date timestamps', async () => {
+  const report = async (pattern: string, date: string) => {
+    const result = await runFixture('export function helper() {}', `
+import assert from 'node:assert/strict';
+import test from 'node:test';
+test('pattern', () => assert.throws(() => { throw Error('mismatch'); }, ${pattern}, 'pattern mismatch'));
+test('date', () => assert.deepEqual(new Date(0), new Date(${date}), 'date mismatch'));
+`);
+    assert.equal(result.exitCode, 1);
+    assert.match(result.output, /^# fail 2$/m);
+    return result.output;
+  };
+  const [base, sourceChanged, flagsChanged, dateChanged, invalidDate] = await Promise.all([
+    report('/cycle/i', '1'), report('/other/i', '1'), report('/cycle/', '1'),
+    report('/cycle/i', '2'), report('/cycle/i', 'NaN'),
+  ]);
+  assert.match(base, /source: 'cycle'\n\s+flags: 'i'/);
+  assert.match(sourceChanged, /source: 'other'\n\s+flags: 'i'/);
+  assert.match(flagsChanged, /source: 'cycle'\n\s+flags: ''/);
+  assert.match(base, /time: 1\b/);
+  assert.match(dateChanged, /time: 2\b/);
+  assert.match(invalidDate, /time: NaN\b/);
+});
+
+test('structured assertion diffs distinguish sparse arrays from empty arrays', async () => {
+  const report = async (expected: string) => {
+    const result = await runFixture('export function helper() {}', `
+import assert from 'node:assert/strict';
+import test from 'node:test';
+test('array', () => assert.deepEqual(null, ${expected}, 'array mismatch'));
+`);
+    assert.equal(result.exitCode, 1);
+    return result.output;
+  };
+  const [sparse, empty, huge] = await Promise.all([
+    report('new Array(1)'), report('[]'), report('new Array(2 ** 32 - 1)'),
+  ]);
+  assert.match(sparse, /expected:\n\s+Array:\n\s+length: 1\b/);
+  assert.match(empty, /expected:\n\s+actual:/);
+  assert.match(huge, /expected:\n\s+Array:\n\s+length: 4294967295\b/);
+});
+
+test('hostile failure graphs preserve every result and the summary in native and VM tests', async () => {
+  const shapes = [
+    'Object.freeze(Error("leaf"))', 'Object.seal(Error("leaf"))', 'Object.preventExtensions(Error("leaf"))',
+    'new Proxy({}, new Proxy({}, { get() { throw Error("trap"); } }))',
+    '({ get broken() { throw Error("getter"); }, available: "kept" })',
+    '({ [Symbol.toStringTag]: "Metadata", inner: Error("leaf") })',
+    'Object.assign(Object.create(null), { inner: Error("leaf") })',
+    '(() => { const p = Proxy.revocable({}, {}); p.revoke(); return p.proxy; })()',
+    '(() => { const e = Error("cycle"); e.cause = e; return e; })()',
+  ];
+  const source = (offset = '', replacement = 'leaf') => offset +
+    "import test from 'node:test';\nimport assert from 'node:assert/strict';\n" +
+    shapes.map((shape, i) => `test('shape ${i}', () => {
+      const value = ${shape.replaceAll('leaf', replacement)};
+      throw new Error('outer', { cause: ${i % 2 ? 'new Map([["entry", value]])' : '[value]'} });
+    });`).join('\n') + `
+    test('frozen assertion', () => {
+      try { assert.deepEqual({item: Error('nested')}, {item: 'other'}); }
+      catch (error) { throw Object.freeze(error); }
+    });
+    test('following result', () => {});
+  `;
+  const record = async (body: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': body } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.equal(result.exitCode, 1);
+      assert.equal(result.testStatus, 'failed');
+      return result.testOutput!.report;
+    } finally { await workspace.close(); }
+  };
+  const [report, moved, changed, vm] = await Promise.all([
+    record(source()), record(source('\n\n\n')), record(source('', 'changed')),
+    runFixture('export function helper() {}', source()),
+  ]);
+  assert.equal(vm.exitCode, 1);
+  assert.equal(report, vm.output);
+  assert.equal(report, moved);
+  assert.notEqual(report, changed);
+  assert.deepEqual(report.match(/^(?:not )?ok .*$/gm), [
+    ...shapes.map((_, i) => `not ok ${i + 1} - shape ${i}`),
+    'not ok 10 - frozen assertion', 'ok 11 - following result',
+  ]);
+  assert.match(report, /^# tests 11$/m);
+  assert.match(report, /^# fail 10$/m);
+  assert.match(report, /Metadata/);
+  assert.match(report, /Unreadable property/);
+  assert.match(report, /Proxy not inspected/);
+  assert.doesNotMatch(report, /main\.test\.mjs:/);
+});
+
+test('typed reporter text distinguishes unpaired surrogates before UTF-8 encoding', async () => {
+  const sample = (kind: string, value: string) => kind === 'diagnostic'
+    ? `test('diagnostic', t => t.diagnostic(${JSON.stringify(value)}));`
+    : `test(${JSON.stringify(value)}, () => { ${kind === 'fail' ? 'throw Error("failure");' : ''} });`;
+  const read = async (body: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+      'main.test.mjs': "import test from 'node:test';\n" + body,
+    } });
+    try { return (await workspace.run('run_tests', {})).testOutput!.report; }
+    finally { await workspace.close(); }
+  };
+  for (const kind of ['pass', 'fail', 'diagnostic']) {
+    const reports = await Promise.all(['\ud800', '\ud801', '\ufffd', '\\ud800', '🙂']
+      .map(value => read(sample(kind, value))));
+    assert.equal(new Set(reports).size, reports.length, kind);
+    assert.match(reports.at(-1)!, /🙂/);
+  }
+});
+
+test('failure descriptions retain hidden values and references without reporting getter exceptions', async () => {
+  const report = async (extra: string, entries: string) => {
+    const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': `
+      import test from 'node:test';
+      test('details', () => {
+        const same = Error('leaf');
+        const error = new AggregateError(${entries}, 'outer');
+        Object.defineProperty(error, 'extra', ${extra});
+        throw error;
+      });
+    ` } });
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.equal(result.exitCode, 1);
+      return result.testOutput!.report;
+    } finally { await workspace.close(); }
+  };
+  const shared = '[same, same]';
+  const [base, hiddenChanged, distinct, unreadable, readable] = await Promise.all([
+    report('{ value: "before" }', shared),
+    report('{ value: "after" }', shared),
+    report('{ value: "before" }', '[same, Error("leaf")]'),
+    report('{ get() { throw Error("private getter exception"); } }', shared),
+    report('{ get() { return undefined; } }', shared),
+  ]);
+  assert.notEqual(base, hiddenChanged);
+  assert.notEqual(base, distinct);
+  assert.notEqual(unreadable, readable);
+  assert.match(unreadable, /Unreadable property/);
+  assert.doesNotMatch(unreadable, /private getter exception/);
 });
 
 test('legacy replay rechecks the raw value of a frozen output getter', async () => {
