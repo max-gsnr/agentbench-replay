@@ -381,6 +381,69 @@ test('structured replay preserves typed escapes, raw stream bytes and nested err
   assert.equal(compare(a, changed), 1);
 });
 
+test('structured reporter reads Error accessors on the original instance', async () => {
+  const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+    'main.test.mjs': `
+      import test from 'node:test';
+      class CodedError extends Error {
+        #code = 'ERR_PRIVATE_CODE';
+        get code() { return this.#code; }
+      }
+      test('private code', () => {
+        const error = new CodedError('private sentinel');
+        Object.defineProperty(error, 'detail', {
+          enumerable: true, get() { return { nested: Error('nested sentinel') }; },
+        });
+        Object.defineProperty(error, 'broken', {
+          enumerable: true, get() { throw Error('getter sentinel'); },
+        });
+        throw error;
+      });
+      test('reporter continues', () => {});
+    `,
+  } });
+  try {
+    const result = await workspace.run('run_tests', {});
+    assert.equal(result.testStatus, 'failed');
+    assert.match(result.testOutput?.report ?? '', /code: 'ERR_PRIVATE_CODE'/);
+    assert.match(result.testOutput?.report ?? '', /nested sentinel/);
+    assert.match(result.testOutput?.report ?? '', /^ok 2 - reporter continues$/m);
+    assert.doesNotMatch(result.output, /getter sentinel|Cannot read private member|at .*main\.test\.mjs/);
+  } finally { await workspace.close(); }
+});
+
+test('structured assertion diffs retain Array, Map and Set subclass names', async () => {
+  const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files,
+    'main.test.mjs': `
+      import assert from 'node:assert/strict';
+      import test from 'node:test';
+      class NamedArray extends Array {}
+      class NamedMap extends Map {}
+      class NamedSet extends Set {}
+      const entries = [[1, 2]];
+      for (const [child, base] of [
+        [new NamedArray(1, 2), [1, 2]],
+        [new NamedMap(entries), new Map(entries)],
+        [new NamedSet([1, 2]), new Set([1, 2])],
+      ]) {
+        test(child.constructor.name, () => {
+          const error = Error('nested sentinel');
+          assert.deepEqual({ child, error }, { child: base, error });
+        });
+      }
+    `,
+  } });
+  try {
+    const result = await workspace.run('run_tests', {});
+    assert.equal(result.testStatus, 'failed');
+    const report = result.testOutput?.report ?? '';
+    for (const name of ['NamedArray', 'NamedMap', 'NamedSet']) {
+      assert.match(report, new RegExp('child: ' + name + '[( ]'));
+    }
+    assert.doesNotMatch(report, /at .*main\.test\.mjs/);
+  } finally { await workspace.close(); }
+});
+
 test('legacy replay rechecks the raw value of a frozen output getter', async () => {
   const run = await readRun('runs/ast-lsp-v2.json');
   const task = run.tasks.find(({ passed }) => !passed)!;

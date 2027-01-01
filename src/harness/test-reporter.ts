@@ -11,6 +11,9 @@ const implementation = String.raw`
 function normalizeError(error, workspace) {
   const seen = new WeakMap();
   const assertions = [];
+  const read = (value, key) => {
+    try { return Reflect.get(value, key); } catch { return undefined; }
+  };
   const clone = value => {
     if (value === null || typeof value !== 'object') return value;
     const isError = types.isNativeError(value);
@@ -21,31 +24,42 @@ function normalizeError(error, workspace) {
     if (!isError && !map && !set && !array && proto !== null &&
         Object.prototype.toString.call(value) !== '[object Object]') return value;
     const copy = isError ? new Error() : map ? new Map() : set ? new Set() : array ? [] : Object.create(proto);
-    if (isError) {
-      delete copy.stack;
-      Object.setPrototypeOf(copy, proto);
-    }
+    if (isError) delete copy.stack;
+    if (isError || array || map || set) Object.setPrototypeOf(copy, proto);
     seen.set(value, copy);
     if (map) for (const [key, entry] of Map.prototype.entries.call(value)) Map.prototype.set.call(copy, clone(key), clone(entry));
     if (set) for (const entry of Set.prototype.values.call(value)) Set.prototype.add.call(copy, clone(entry));
-    const missingModule = isError && workspace && value.code === 'ERR_MODULE_NOT_FOUND';
-    for (const key of Reflect.ownKeys(value)) {
+    const code = isError ? read(value, 'code') : undefined;
+    const missingModule = workspace && code === 'ERR_MODULE_NOT_FOUND';
+    const properties = new Map();
+    for (const key of Reflect.ownKeys(value)) properties.set(key, Object.getOwnPropertyDescriptor(value, key));
+    if (isError) for (let parent = proto; parent && Object.getPrototypeOf(parent); parent = Object.getPrototypeOf(parent)) {
+      for (const key of Reflect.ownKeys(parent)) {
+        if (properties.has(key)) continue;
+        properties.set(key, null);
+        const descriptor = Object.getOwnPropertyDescriptor(parent, key);
+        if (!('value' in descriptor)) properties.set(key, { ...descriptor, enumerable: false });
+      }
+    }
+    for (const [key, property] of properties) {
+      if (!property) continue;
       if (isError && key === 'stack') continue;
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if ('value' in descriptor) {
-        descriptor.value = clone(descriptor.value);
-        if (missingModule && typeof descriptor.value === 'string') {
-          const prefix = workspace + sep;
-          if (key === 'message') descriptor.value = descriptor.value.replaceAll(prefix, '<workspace>' + sep);
-          if (key === 'url') {
-            const url = pathToFileURL(prefix).href;
-            if (descriptor.value.startsWith(url)) descriptor.value = 'file://<workspace>/' + descriptor.value.slice(url.length);
-          }
+      const descriptor = 'value' in property ? property : {
+        value: isError && key === 'code' ? code : read(value, key),
+        enumerable: property.enumerable, configurable: true, writable: true,
+      };
+      descriptor.value = clone(descriptor.value);
+      if (missingModule && typeof descriptor.value === 'string') {
+        const prefix = workspace + sep;
+        if (key === 'message') descriptor.value = descriptor.value.replaceAll(prefix, '<workspace>' + sep);
+        if (key === 'url') {
+          const url = pathToFileURL(prefix).href;
+          if (descriptor.value.startsWith(url)) descriptor.value = 'file://<workspace>/' + descriptor.value.slice(url.length);
         }
       }
       Object.defineProperty(copy, key, descriptor);
     }
-    if (isError && value.code === 'ERR_ASSERTION') assertions.push([value, copy]);
+    if (code === 'ERR_ASSERTION') assertions.push([value, copy]);
     return copy;
   };
   const clean = clone(error);
@@ -54,17 +68,17 @@ function normalizeError(error, workspace) {
     if (!('actual' in copy && 'expected' in copy)) continue;
     if (!((typeof copy.actual === 'object' && copy.actual !== null) ||
           (typeof copy.expected === 'object' && copy.expected !== null))) continue;
-    if (inspectValue(original.actual) === inspectValue(copy.actual) &&
-        inspectValue(original.expected) === inspectValue(copy.expected)) continue;
+    const actual = read(original, 'actual'), expected = read(original, 'expected');
+    if (inspectValue(actual) === inspectValue(copy.actual) && inspectValue(expected) === inspectValue(copy.expected)) continue;
     const options = { actual: copy.actual, expected: copy.expected, operator: copy.operator, diff: copy.diff };
     let message;
-    if (!original.generatedMessage) {
+    if (!copy.generatedMessage) {
       const marker = '__agentbench_assertion_message__';
       const template = new AssertionError({
-        ...options, actual: original.actual, expected: original.expected, message: marker,
+        ...options, actual, expected, message: marker,
       }).message;
       const suffix = template.startsWith(marker) ? template.slice(marker.length) : '';
-      message = suffix && original.message.endsWith(suffix) ? original.message.slice(0, -suffix.length) : original.message;
+      message = suffix && copy.message?.endsWith(suffix) ? copy.message.slice(0, -suffix.length) : copy.message;
     }
     Object.defineProperty(copy, 'message', { value: new AssertionError({ ...options, message }).message });
   }
