@@ -1,5 +1,10 @@
 export function stableTap(output: string): string {
-  return output.replace(/\r\n/g, '\n').replace(/^# (?:duration_ms\b|Subtest:).*\n?/gm, '')
+  const text = output.replace(/\r\n/g, '\n');
+  const header = text.search(/^TAP version 13$/m);
+  if (header === -1) return text;
+  return text.slice(0, header) + text.slice(header)
+    .replace(/^# Subtest: (.*)\n(?=(?:not )?ok \d+ - \1(?: # (?:SKIP|TODO|EXPECTED FAILURE)\b.*)?$)/gm, '')
+    .replace(/(^# todo \d+\n)# duration_ms \d+(?:\.\d+)?(?=\n*(?:\[(?:output truncated|command timed out)\]\n*)*(?![\s\S]))/m, '$1')
     .replace(/^([ \t]*)---\n([\s\S]*?)^\1\.\.\.(?:\n|$)/gm, (block, indent: string, body: string) => {
     const lines = body.split('\n');
     const field = lines.find(line => line.trim())?.match(/^[ \t]*/)?.[0];

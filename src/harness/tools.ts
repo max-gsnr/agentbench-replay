@@ -228,7 +228,7 @@ export class Workspace {
               if (vmFixtures.has(this.scripted.id) && !starterDag) {
                 try {
                   const result = await runFixture(source, tests);
-                  if (result.exitCode === 0) return { ...result, output: stableTap(result.output) };
+                  return { ...result, output: stableTap(result.output) };
                 }
                 catch { /* Unsupported fixture: use the native test runner. */ }
               } else if (!starterDag) {
