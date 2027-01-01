@@ -33,7 +33,8 @@ function normalizedTestOutput(turn: TraceTurn, raw: string) {
 function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   const a = left.testOutput;
   const b = right.testOutput;
-  if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete;
+  if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete &&
+    a.stdoutBytes === b.stdoutBytes && a.stderrBytes === b.stderrBytes;
   if (a || b) {
     const structured = (a ?? b)!;
     const legacy = a ? right : left;

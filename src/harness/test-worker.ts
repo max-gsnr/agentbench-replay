@@ -51,13 +51,18 @@ export class TestWorker {
 
   async run(file: string, timeout: number, stdout: (text: string) => void, stderr: (text: string) => void,
     parseImports?: (file: string, source: string) => string[], summary?: (passed: boolean) => void,
-    logStdout = stderr) {
+    streams?: { stdout: (bytes: Buffer) => void; stderr: (bytes: Buffer) => void }) {
     this.worker.on('message', (message: string | boolean) => {
       if (typeof message === 'string') stdout(message);
       else summary?.(message);
     });
-    this.worker.stdout.setEncoding('utf8').on('data', logStdout);
-    this.worker.stderr.setEncoding('utf8').on('data', stderr);
+    if (streams) {
+      this.worker.stdout.on('data', streams.stdout);
+      this.worker.stderr.on('data', streams.stderr);
+    } else {
+      this.worker.stdout.setEncoding('utf8').on('data', stderr);
+      this.worker.stderr.setEncoding('utf8').on('data', stderr);
+    }
     const channel = parseImports && new MessageChannel();
     const signal = channel && new Int32Array(new SharedArrayBuffer(4));
     const notify = (result: { imports: string[] } | { error: string }) => {

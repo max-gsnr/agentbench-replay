@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
@@ -67,12 +68,38 @@ function capture() {
   };
 }
 
-function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = ''): Result {
+function captureStream() {
+  const text = capture();
+  const decoder = new StringDecoder('utf8');
+  const validator = new TextDecoder('utf-8', { fatal: true });
+  let hash: ReturnType<typeof createHash> | undefined;
+  let invalid = false;
+  return {
+    write(bytes: Buffer) {
+      (hash ??= createHash('sha256')).update(bytes);
+      if (!invalid) {
+        try { validator.decode(bytes, { stream: true }); } catch { invalid = true; }
+      }
+      text.write(decoder.write(bytes));
+    },
+    close() {
+      text.write(decoder.end());
+      if (!invalid) {
+        try { validator.decode(); } catch { invalid = true; }
+      }
+      return { ...text.close(), invalidBytes: invalid ? hash?.digest('hex') : undefined };
+    },
+  };
+}
+
+function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = '',
+  stdoutBytes?: string, stderrBytes?: string): Result {
   const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
   const output = [stdout, stderr, report].join('').slice(0, outputLimit) +
     ((digest || stdout.length + stderr.length + report.length > outputLimit) ? '\n[output truncated]' : '') +
     (code === 124 ? '\n[command timed out]' : '');
-  return { output, testOutput: { report, stdout, stderr, incomplete: incomplete + digest },
+  return { output, testOutput: { report, stdout, stderr, incomplete: incomplete + digest,
+    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }) },
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
@@ -86,21 +113,22 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
       cwd, env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
       stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
     });
-    const stdout = capture(), stderr = capture(), report = capture();
-    const writers = [stdout.write, stderr.write, report.write, () => { passed = true; }];
+    const stdout = captureStream(), stderr = captureStream(), report = capture();
     let passed = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
-    for (const [i, write] of writers.entries()) {
-      (child.stdio[i + 1] as NodeJS.ReadableStream).setEncoding('utf8').on('data', write);
-    }
+    child.stdout!.on('data', stdout.write);
+    child.stderr!.on('data', stderr.write);
+    (child.stdio[3] as NodeJS.ReadableStream).setEncoding('utf8').on('data', report.write);
+    child.stdio[4]!.on('data', () => { passed = true; });
     child.on('error', error => { clearTimeout(timer); resolve(testResult(1, false, '', '', error.message)); });
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
         c.prefix.trimEnd(), a.prefix, normalizeDagStderr ? b.prefix.replaceAll(cwd, '<workspace>') : b.prefix,
-        [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : ''));
+        [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
+        a.invalidBytes, b.invalidBytes));
     });
   });
 }
@@ -278,18 +306,20 @@ export class Workspace {
                 }
                 const worker = this.worker ?? new TestWorker();
                 this.worker = undefined;
-                const stdout = capture(), stderr = capture(), report = capture();
+                const stdout = captureStream(), stderr = captureStream(), report = capture();
                 let passed = false;
                 let code: number;
                 try {
-                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write, stderr.write,
-                    parser, value => { passed = value; }, stdout.write);
+                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write,
+                    text => stderr.write(Buffer.from(text)), parser, value => { passed = value; },
+                    { stdout: stdout.write, stderr: stderr.write });
                 } finally {
                   if (parser) await rm(testDir, { recursive: true, force: true });
                 }
                 const a = stdout.close(), b = stderr.close(), c = report.close();
                 return testResult(code, code === 0 && passed, c.prefix.trimEnd(), a.prefix, b.prefix,
-                  [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '');
+                  [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
+                  a.invalidBytes, b.invalidBytes);
               }
             }
           }
