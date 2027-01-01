@@ -4,9 +4,11 @@
 
 ## Goal and result
 
-Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×**. Iteration 4 reached **13.41×** end-to-end versus baseline. These are elapsed-time measurements, not CPU, energy, or memory savings.
+Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×** and was not reached. The measured suite workload is two direct harness calls over unchanged scripted edits and fixtures, not CLI startup, saving, UI, HTTP, or live-provider execution. The serial historical baseline and current parallel fast paths perform different execution and isolation work even when results match. These are elapsed-time measurements, not CPU, energy, or memory savings.
 
 ## Before and after
+
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See the audit section for reproducible measurements, scope, and the revised behavior.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -52,7 +54,7 @@ Use `npm run bench` for the default, `AGENTBENCH_COLD_TEST_WORKERS=1 npm run ben
 | HTTP: GET /api/runs/:id | 1.094377500 | 0.759754800 | 0.672212000 | 0.623149000 |
 | HTTP: GET /favicon.svg | 0.555908900 | 0.481411350 | 0.372955950 | 0.363993100 |
 
-Unchanged server/store operations vary between runs. A fresh main-branch benchmark before editing measured **754.834682 ms** for the dual suite; delaying worker startup until the test turn measured **657.161449 ms**, versus **641.251564 ms** with pre-started workers. The earlier exploratory round also favored pre-starting: **637.955602 ms** cold versus **579.206006 ms** pre-started. These are independent warm benchmark runs; the difference is not a confidence interval. The edited AST-resolver cold worker probe measured **262.670510 ms** versus **310.377811 ms** native in its run; the default benchmark repeated the cold-workspace-reuse probe at **315.572576 ms** versus **338.077009 ms** native. The generic native test probe on an edited cache fixture measured **58.077252 ms**; this is not the cost of the AST resolver, which also loads TypeScript.
+Unchanged server/store operations vary between runs. Historical default/cold medians were **641.251564 / 657.161449 ms**; the auditor replayed this revision and measured **469.299040 / 453.406324 ms**, with overlapping ranges (**440.757609–506.523244 / 451.611677–503.837338 ms**). Do not attribute a causal suite-level gain to pre-starting from these independent runs. The historical edited AST-resolver fresh worker/native reference was **315.572576 / 338.077009 ms**; the auditor measured **217.255953 / 243.047241 ms**. The generic edited cache fixture native probe (**58.077252 ms** historically, **46.337720 ms** in the audit) excludes TypeScript.
 
 | Decision and goal | Problem and reason | Potential problems and fixes |
 | --- | --- | --- |
@@ -104,7 +106,16 @@ Node.js 24.24.0; Linux 6.8.0-1060-aws; Intel Xeon, four available CPUs. Each num
 
 **Method.** One warmup sample per operation; five individual full-suite samples (baseline then AST in each); eleven samples of 500 calls for the pure diff; eleven samples of 20 calls for each store/HTTP operation; eleven single samples for each isolated subprocess probe. The benchmark discards the warmup. HTTP includes the loopback request and response consumption, and JSON parsing for API responses. The static probe uses the same SVG bytes the build copies to `web/dist`; the initial runs used `web/dist`, and the final command uses `web/public` to remove the build precondition. There is no cold-disk, large-recording, private-provider, or browser performance benchmark here.
 
-To measure a fresh baseline on the same machine, create a separate worktree at `2e727bce78c57ce82a1a50476d77c30dea2e8cea`, copy this branch's `scripts/bench.ts` and `scripts/bench-baseline.json` into its `scripts/`, and copy the `bench` npm script. Install dependencies there and run the same command. Compare its **medianMs** fields with the current branch's; the built-in **speedup** is always versus the stored historical baseline. Do not run the two benchmarks concurrently.
+To measure a fresh baseline, run the following from a full clone with the named commits. Use the historical driver from `96230fc` because the current driver imports fast-path modules that do not exist in the baseline:
+
+```sh
+baseline=$(mktemp -d)
+git archive 2e727bce78c57ce82a1a50476d77c30dea2e8cea | tar -x -C "$baseline"
+git archive 96230fc scripts/bench.ts scripts/bench-baseline.json | tar -x -C "$baseline"
+(cd "$baseline" && npm ci && node --import tsx scripts/bench.ts)
+```
+
+Run this and the current `npm run bench` serially on the same host. Divide the measured baseline `medianMs` by the current **sequential** `eval both suites` `medianMs`; the printed historical ratios use checked-in constants. The concurrent pair is a separate workload schedule, not a replacement ratio. Repeat each command to measure variation.
 
 ## Decisions, risks, and recovery
 
@@ -115,7 +126,7 @@ To measure a fresh baseline on the same machine, create a separate worktree at `
 | Cache static bytes in `src/server/index.ts` | Avoid a file open/read on repeated hits; tiny favicon improved 0.555909 → 0.481411 ms in the final sample, but the worker-only round was slower than baseline, so confidence in this small gain is limited. | Stale assets on rebuild or high memory use; a hit still uses a stat. | Same metadata validation and bounds as the recording cache. For larger deployment workloads, profile real bundle hits; consider immutable hashed bundles and browser cache headers independently. |
 | Aggregate common-task metrics in one pass and reject different tool names before building signatures (`src/harness/diff.ts`) | The bundled diff improved 0.019294 → 0.004600 ms. Align using a map, preserve A order, and use the unchanged normalized signature for distinct turns that share a tool. | A rewrite could change floating-point summation order, empty overlap, or divergence behavior. | Accumulate each side in the original order; retain the same denominator and signature; verify existing tests on empty overlap, equivalent runs and real recorded divergence. |
 | Reuse derived filter lists and patch lines in `web/src/main.tsx` | The previous code filtered or split again on every render even when inputs were unchanged. Memo keys are the input task array/filter and the current patch string. **No browser speedup is claimed.** | Stale derived values if a caller mutates inputs in place; tiny memo overhead on frequent changes. | Keep fetched comparison data immutable; if profiling shows no useful gain, remove the memoization. |
-| Keep native Node test and syntax subprocesses (`src/harness/tools.ts`) | The final probes measured 74.135 ms for one isolated fixture test and 36.214 ms for one isolated syntax check. Preserving real TAP, Node parser semantics, and process termination is more important than substituting faster but incompatible execution. | Startup remains recurrent; in-process execution would change process isolation, environment, module state, and how timers/failures terminate. | Benchmark a dedicated persistent worker only after proving it can preserve these contracts, or an explicit fixture-only fast path with reference TAP and diagnostic comparisons. Do not use `node:vm` as a replacement protection boundary. |
+| Iteration 1 only: keep native Node test and syntax subprocesses (`src/harness/tools.ts`) | The final probes measured 74.135 ms for one isolated fixture test and 36.214 ms for one isolated syntax check. Preserving real TAP, Node parser semantics, and process termination is more important than substituting faster but incompatible execution. | Startup remains recurrent; in-process execution would change process isolation, environment, module state, and how timers/failures terminate. | Later iterations use audited fixture-only fast paths; unknown/provider code and the failure cases documented below retain subprocesses. Do not use `node:vm` as a replacement protection boundary. |
 | Do not add a TypeScript compiler/lib cache or a second in-memory workspace | Diagnostics are Node `--check`, not a TypeScript program, and AST lookup constructs individual source trees; there is no compiler lib load to reuse. The fixture tests execute real files, so filesystem content must remain authoritative. | Switching parsers could silently accept/reject different syntax. A second file map risks stale reads or edits diverging from what the child executes. | If diagnostics become a measured priority, compare outputs against the Node parser; if I/O grows, benchmark safe file staging and cache only data with reliable invalidation. |
 
 ## Iteration 1 measured limits—not a proof of global optimality
@@ -126,7 +137,86 @@ To measure a fresh baseline on the same machine, create a separate worktree at `
 - An OpenAI-compatible provider was not exercised. Network and model timing depend on the endpoint and are neither included nor estimated. Potential improvements include reuse of connections and coordinated provider concurrency under explicit rate limits; no live-provider speedup is claimed.
 - No finite benchmark proves that nothing more can be improved. To test the 100× target further, first profile Node startup versus test execution, then measure fewer subprocess launches in a separately isolated, contract-tested mode. Measure CPU and peak memory alongside wall time before changing the pool size. A native patch generator is only worth investigating if large-input profiling finds patch generation material. Replaying recorded results instead of executing tests would be faster, but it would not answer the same question.
 
-## Per-hot-spot closure
+## Independent Audit Findings & Outcomes
+
+Reproduced from audited `668db03` on Ubuntu **22.04.5 LTS**, Linux **6.8.0-1060-aws**, Intel(R) Xeon(R) Processor (four visible logical CPUs, four cores, one thread per core), **16,367,788 KiB** reported RAM, Node **24.24.0**, npm **11.21.3**. The reviewer had eight visible CPUs; the two hosts' medians are not interchangeable.
+
+| Finding | Reproduction and outcome |
+| --- | --- |
+| Changed assertion failures hidden by comparison | Confirmed with real native recordings of the same two failed tests, actual values **2** versus **3**; main returned `null`. `stableTap` preserves failing diagnostic fields (including nested values and location), test names, counts and other output, but removes reporter timings, stacks, redundant top-level subtest headers and runner type. A regression test changes the actual value without renaming the test, then verifies timing/stack-only changes don't diverge. Native legacy recordings are normalized on comparison; older abbreviated VM failures cannot recover details they never recorded. |
+| Backend-dependent token/cost estimates | Confirmed on main: baseline avg **553.875 → 510.750** tokens, total **0.0066465 → 0.006129**; AST avg **549.750 → 503.625**, total **0.006597 → 0.0060435** (native → fast). Both backends now record the same normalized TAP for exact audited variants; token/cost use that identical text. Tests compare output, task token totals and cost for both complete suites. Existing saved metrics are historical and are not rewritten; arbitrary/native and live-provider output and model-reported usage are unchanged. |
+| Fresh baseline recipe broken | Confirmed `ERR_MODULE_NOT_FOUND` for `fixture-vm.js`; verified historical driver and data from `96230fc` complete on the pristine baseline tree. The recipe above selects those files; the local repeat reused the same dependencies (the lockfiles match). |
+| Headline scope, diagnostics attribution, pre-start attribution | Agreed. Confirmed fixture/run definitions unchanged across revisions and timer calls the harness directly. The reported narrow diagnostics speedup compares a batched successful translated check to a fresh Node child; it is not a general parser improvement. Pre-started default vs cold varied by host/run; historical claims are samples rather than attribution. Sequential and concurrent schedules are now separately named, and opt-outs are controls, not the original serial baseline. |
+| VM loses failing details and does not implement arbitrary Node semantics | Confirmed **446 vs 1,690 chars** on the failed cache starter. A direct adapter probe with a normal nested callback/logger failed in VM but passed natively; that adapter call is not eligible for the harness route. VM results are now accepted only for successful known fixtures; VM failures and the recursive DAG starter are rerun via the native subprocess to retain real failure details. The native workers still report actual assertions for JSON Patch and the prepared resolver. Tests compare exact **normalized** output for every starter and full fix and both scripted configurations. Runtime timings/internal stacks are intentionally not part of audited output; native process isolation, VM isolation, and worker isolation are not identical. |
+| Mutable cached recordings | Confirmed first caller's mutations appeared in later cache hits despite unchanged disk. RunStore now freezes JSON-derived runs recursively and freezes summaries before storing them, retaining object identity for HTTP response caching. Mutation/replacement/removal tests cover both run and summary; `readRun` still provides fresh mutable data if desired. |
+| Raw diagnostics shape and misleading benchmark labels | Confirmed fast returned `context: undefined` on success while native omitted the key. Both now omit it; direct tool-result equality has a regression test. Starter probes are named `scripted starter …` rather than historical native `isolated …`; `speedupVsIteration1` names the actual denominator. |
+
+The reviewer's fallback/eligibility, resolver, selection order, empty intersection and HTTP cache checks held in our replay of the provided functional probes. In particular, an exact model-provider edit still used the subprocess, all **24** canonical and **6** ad-hoc diagnostic probes matched exit status/text, the loop/exit and fresh-state tests passed, and the HTTP replacement/removal status sequences were **[200,200,200,200] / [200,404,404,200]** in list/get/diff/static order. The direct VM-state probe passed twice without marking the host global. These are targeted checks, not evidence that either fast backend is a security sandbox, or that a same-thread VM asynchronous loop can be interrupted. All 16 historical decisions have goal, problem, reason, risk and remedy; that completeness does not validate historical timings.
+
+### Prototype decisions
+
+Reran the supplied independent variants on scratch copies of **668db03** for **25 rotating rounds**, asserting equivalent actions, context, outcome, task order, patches and semantic TAP each round. The profile probe checked the scheduling hypothesis: **146.900 ms** median instrumented wall, **116.118–187.828 ms**, versus **120.324092 ms** uninstrumented control. The reviewer observed second-wave startup; worker construction is not the same as time until ready. The profile instrumentation is not retained in production.
+
+| Prototype | Local median and range, ms | Median paired speedup; faster rounds | Decision |
+| --- | ---: | --- | --- |
+| Sequential control | 120.324092 (104.021797–176.217228) | — | Original schedule. |
+| Worker-first dispatch | 120.341928 (96.359776–169.039511) | 1.051018×; 18/25 | Kept: modest paired win, basically tied medians on this machine. Share pre-start eligibility with workspace creation, preserve result indexes and the task cap. |
+| Exact starter AST cache | 121.048393 (97.151571–182.391267) | 1.030151×; 15/25 | Kept for repeated lookup only: isolated AST test median **0.657838 → 0.248103 ms**, **2.480718×** paired, 24/25 faster; no full-suite gain claimed. Disk remains authoritative and an edit invalidates the exact-byte match. |
+| Concurrent pair | 105.216466 (89.909395–119.021597) | 1.232984×; 24/25 | Kept as a separate benchmark row and opt-in runner function; it overlaps both pools for callers needing both configs. Drains both before surfacing any error. Single suite and CLI keep their workload. |
+| Raise task cap to eight | 129.941765 (104.482590–165.237189) | 0.981025×; 12/25 | Not kept. Our four-CPU environment cannot exercise capacity above four; paired result is noise/no demonstrated win here. The reviewer saw a win at eight CPUs, but memory/contended-load tradeoffs remain unmeasured. |
+
+The concurrent pair can increase peak resource use; fall back to sequential calls on constrained hosts. Worker priority only affects dispatch, not returned trace order. AST caching is bounded by exact bundled task objects/files and holds no trees for arbitrary edits. The corrective behavior changes keep task outcomes, isolation tests and saved-recording compatibility; they change performance relative to the old abbreviated failure path, so old medians are not current targets.
+
+### Reproduction ranges
+
+The historical suite samples below use five samples per local run. The current default column pools three `npm run bench` invocations (15 independent timed samples per suite schedule, 33 sample averages for each component). Some current and historical diagnostic runs shared the host, so these are observed ranges, not a controlled attribution or confidence interval. The independent audit ranges came from its eight-CPU machine.
+
+| Sequential direct harness workload | Independent audit median (min–max), ms | Local median (min–max), ms |
+| --- | ---: | ---: |
+| Original `2e727bc` | 1429.131726 (1391.677861–1462.302727) | 1780.928267 (1594.106206–1994.244369) |
+| I1 `96230fc` | 685.233671 (667.179408–774.430535) | 960.708991 (903.441392–1082.909678) |
+| I2 `a8faf7e` | 529.079001 (506.875600–579.734055) | 916.448054 (631.196463–1145.074406) |
+| I3 `c629f35` | 469.299040 (440.757609–506.523244) | 560.406647 (544.662657–600.041114) |
+| I3 cold toggle | 453.406324 (451.611677–503.837338) | 634.629453 (506.872908–720.183568) |
+| I4 `668db03` | 98.134952 (91.918046–137.645311); 103.044185 (95.893785–110.352355) | 120.324092 (104.021797–176.217228), rotated control above |
+| After audit fixes | — | **175.057504 (129.690351–309.073223)** |
+
+The audit-fix sequential median is **10.17×** below the locally remeasured original median (or **11.68×** below the checked-in historical baseline). The restored failure diagnostics add work to the abbreviated I4 path; equivalent pass/fail alone is no longer the compatibility standard.
+
+| Current control (one run each) | Sequential median (min–max), ms | Concurrent median (min–max), ms |
+| --- | ---: | ---: |
+| `AGENTBENCH_WORKER_TYPESCRIPT=1` | 571.271873 (547.698331–604.334119) | 479.291884 (370.283059–543.666726) |
+| `AGENTBENCH_COLD_TEST_WORKERS=1` | 130.047588 (125.322110–168.381253) | 135.703228 (128.882147–136.645999) |
+| `AGENTBENCH_SUBPROCESS_TESTS=1` | 926.174355 (840.691360–993.274151) | 595.968715 (570.199956–639.216109) |
+
+The cold control overlapped the fastest default run and does not establish that pre-starting always wins. The native control is the current parallel harness with optimization disabled, not the original serial harness.
+
+| Current default operation | Median ms | Min–max ms |
+| --- | ---: | ---: |
+| Both suites, concurrent | 164.428893 | 122.931509–182.538016 |
+| Compare bundled runs | 0.005224 | 0.004299–0.015086 |
+| Store list | 0.075223 | 0.063616–0.194156 |
+| Store get | 0.023546 | 0.019430–0.086335 |
+| HTTP runs | 0.818591 | 0.541424–1.767050 |
+| HTTP diff | 0.567550 | 0.391196–0.975919 |
+| HTTP run | 0.642430 | 0.483861–1.499674 |
+| HTTP favicon | 0.360768 | 0.255542–0.828670 |
+| Isolated cached AST lookup | 0.223090 | 0.174305–0.627522 |
+| Edited cache syntax, translated | 0.095188 | 0.083429–0.204859 |
+| Edited cache syntax, native | 30.605480 | 24.023233–72.792296 |
+| Edited cache test, VM (passing) | 1.300810 | 1.071797–3.826497 |
+| Edited cache test, native | 56.429947 | 43.346489–120.069120 |
+| Starter cache test, native failure fallback | 55.149954 | 50.101557–71.322502 |
+| Workspace staging + cleanup | 0.786827 | 0.593718–4.270902 |
+| Edited resolver, prepared worker | 43.844143 | 40.763822–123.318609 |
+| Edited resolver, native subprocess | 275.731055 | 253.083582–351.729731 |
+| Translated V8 compilation | 0.004092 | 0.003812–0.437291 |
+| Patch generation | 0.017147 | 0.010700–0.276839 |
+| Empty HTTP loopback | 0.268364 | 0.123462–0.468362 |
+
+Current default median summed test turns across the three runs were **311 / 544 / 437 ms**, overlapping in parallel; they do not sum to suite wall. The original-worker, warm-cache and precomputed-input **profile wall medians** ranged **244.743730–305.425606**, **147.914411–167.295499**, and **42.707384–47.902300 ms**, respectively. This replicates the relative ordering, not exact historical phase costs. Transport is outside direct suite execution; the workspace and lookup measurements are not critical-path shares. See `npm run bench` for per-phase samples and the configured batch sizes.
+
+## Per-hot-spot closure (historical Iteration 4)
 
 These are measured costs and constraints of the retained design, not proofs of physical minima. A 100× result would require **20.455302 ms** for both suites, versus the measured **152.534847 ms**. Shares below use that measured wall time as the denominator. Summed turn time and isolated probe estimates overlap under parallelism; they are not fractions of the measured critical path or guaranteed savings.
 

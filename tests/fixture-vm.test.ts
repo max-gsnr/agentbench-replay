@@ -29,13 +29,12 @@ test('bundled VM runs preserve native TAP outcomes, test names and counts', asyn
         const expected = reference.turns.at(-1)!;
         assert.equal(actual.exitCode, expected.exitCode, task.taskId);
         assert.deepEqual(tap(actual.output), tap(expected.output), task.taskId);
+        assert.equal(actual.output, expected.output, task.taskId);
+        assert.equal(task.tokens, reference.tokens, task.taskId);
+        assert.equal(task.cost, reference.cost, task.taskId);
         assert.match(actual.output, /^# tests 2$/m, task.taskId);
-        if (!['json-patch-rfc6902', 'ast-import-resolver'].includes(task.taskId)) {
-          assert.doesNotMatch(actual.output, /^# duration_ms /m, task.taskId);
-        } else {
-          assert.match(actual.output, /^# duration_ms /m, task.taskId);
-        }
-        assert.match(expected.output, /^# duration_ms /m, task.taskId);
+        assert.doesNotMatch(actual.output, /^# duration_ms /m, task.taskId);
+        assert.doesNotMatch(expected.output, /^# duration_ms /m, task.taskId);
         assert.deepEqual(task.turns.filter(turn => turn.tool.name === 'lsp_diagnostics').map(turn => [turn.exitCode, turn.output]),
           reference.turns.filter(turn => turn.tool.name === 'lsp_diagnostics').map(turn => [turn.exitCode, turn.output]));
       }
@@ -70,6 +69,7 @@ test('every bundled starter and complete fix agrees with native TAP', async () =
           assert.equal(fast.testStatus, fixed ? 'passed' : 'failed', label);
           assert.equal(fast.testStatus, native.testStatus, label);
           assert.deepEqual(tap(fast.output), tap(native.output), label);
+          assert.equal(fast.output, native.output, label);
         } finally {
           await workspace.close();
           delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
@@ -78,6 +78,21 @@ test('every bundled starter and complete fix agrees with native TAP', async () =
     }
   } finally {
     if (old !== undefined) process.env.AGENTBENCH_SUBPROCESS_TESTS = old;
+  }
+});
+
+test('scripted syntax diagnostics have the same result shape on both paths', async () => {
+  const old = process.env.AGENTBENCH_SUBPROCESS_TESTS;
+  const workspace = await Workspace.create(suite[0], true);
+  try {
+    delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+    const fast = await workspace.run('lsp_diagnostics', {});
+    process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
+    assert.deepEqual(fast, await workspace.run('lsp_diagnostics', {}));
+  } finally {
+    if (old === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
+    else process.env.AGENTBENCH_SUBPROCESS_TESTS = old;
+    await workspace.close();
   }
 });
 

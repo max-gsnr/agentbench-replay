@@ -1,4 +1,5 @@
 import type { EvalRun, Metrics, Outcome, RunDiff, TaskTrace, TraceTurn } from '../types.js';
+import { stableTap } from './tap.js';
 
 function sum(): Metrics {
   return { passAt1: 0, avgTokens: 0, totalCost: 0, avgLatency: 0, avgTurns: 0 };
@@ -22,7 +23,7 @@ function average(total: Metrics, size: number) {
 function signature(turn?: TraceTurn) {
   if (!turn) return null;
   const output = turn.tool.name === 'run_tests'
-    ? turn.output.match(/^(?:not )?ok \d+ - .+$/gm) ?? []
+    ? stableTap(turn.output)
     : turn.output;
   return JSON.stringify([turn.tool.name, Object.entries(turn.tool.args).sort(), turn.exitCode, turn.diff, output, turn.testStatus]);
 }

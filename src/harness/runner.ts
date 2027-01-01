@@ -3,7 +3,7 @@ import { availableParallelism } from 'node:os';
 import { suite, scriptedEdit } from '../tasks/suite.js';
 import type { AgentConfig, ConfigId, EvalRun, EvalTask, TaskTrace, TraceTurn } from '../types.js';
 import { openAIProvider, type AgentAction } from './providers.js';
-import { Workspace } from './tools.js';
+import { prestartsTestWorker, Workspace } from './tools.js';
 
 export const configs: Record<ConfigId, AgentConfig> = {
   'baseline-grep-v1': { id: 'baseline-grep-v1', provider: 'scripted-replay', label: 'Baseline · Grep', description: 'Scripted agent using line search and full-file reads.' },
@@ -100,11 +100,13 @@ export async function runEval(config: ConfigId, options: { taskIds?: string[]; i
   const createdAt = new Date().toISOString();
   const tasks = new Array<TaskTrace>(selection.length);
   const workers = provider ? 1 : Math.min(selection.length, availableParallelism(), 4);
+  const indices = selection.map((_, index) => index);
+  if (workers > 1) indices.sort((a, b) => Number(prestartsTestWorker(selection[b])) - Number(prestartsTestWorker(selection[a])));
   let next = 0;
   let stopped = false;
   const results = await Promise.allSettled(Array.from({ length: workers }, async () => {
     while (!stopped && next < selection.length) {
-      const index = next++;
+      const index = indices[next++];
       try { tasks[index] = await runTask(selection[index], config, provider); }
       catch (error) {
         stopped = true;
@@ -114,4 +116,11 @@ export async function runEval(config: ConfigId, options: { taskIds?: string[]; i
   }));
   for (const result of results) if (result.status === 'rejected') throw result.reason;
   return { id: options.id ?? config + '-' + randomUUID(), config: configs[config], createdAt, tasks };
+}
+
+export async function runScriptedPair() {
+  const [baseline, ast] = await Promise.allSettled([runEval('baseline-grep-v1'), runEval('ast-lsp-v2')]);
+  if (baseline.status === 'rejected') throw baseline.reason;
+  if (ast.status === 'rejected') throw ast.reason;
+  return [baseline.value, ast.value] as const;
 }

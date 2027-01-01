@@ -52,13 +52,23 @@ export async function writeRun(path: string, run: EvalRun, overwrite = false) {
   }
 }
 
+function freezeRecording(run: EvalRun): EvalRun {
+  const pending: object[] = [run];
+  while (pending.length) {
+    const value = pending.pop()!;
+    for (const child of Object.values(value)) if (child && typeof child === 'object') pending.push(child);
+    Object.freeze(value);
+  }
+  return run;
+}
+
 export class RunStore {
   private readonly cache = new FileCache(async path => {
-    const run = await readRun(path);
-    const summary: RunSummary = {
+    const run = freezeRecording(await readRun(path));
+    const summary: RunSummary = Object.freeze({
       id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
       passedCount: run.tasks.filter(task => task?.passed === true).length,
-    };
+    });
     return { run, summary };
   }, 8 * 1024 * 1024);
 

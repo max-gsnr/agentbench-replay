@@ -17,6 +17,11 @@ test('cached runs and summaries track additions, replacements, invalid files and
   await store.save(sample);
   assert.equal((await store.get(sample.id))?.tasks.length, 8);
   assert.equal((await store.list())[0].passedCount, 5);
+  const loaded = (await store.get(sample.id))!;
+  const [summary] = await store.list();
+  assert.throws(() => { loaded.tasks[0].passed = false; }, TypeError);
+  assert.throws(() => { summary.passedCount = 7; }, TypeError);
+  assert.equal((await store.list())[0].passedCount, 5);
   await writeRun(file, { ...sample, tasks: sample.tasks.map(task => ({ ...task, passed: false })) }, true);
   assert.equal((await store.list())[0].passedCount, 0);
   assert.ok((await store.get(sample.id))?.tasks.every(task => !task.passed));
