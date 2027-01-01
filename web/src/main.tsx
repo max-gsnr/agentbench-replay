@@ -1,8 +1,8 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { rerunConfig } from './rerun';
-import { costDigits, metricDirection } from './metrics';
+import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
 import { readReplayLocation, replaySearch } from './replay-location';
 import './styles.css';
@@ -17,9 +17,9 @@ const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
 
 const metricCards: { key: keyof Metrics; label: string; icon: string; format: (n: number, delta?: boolean) => string }[] = [
   { key: 'passAt1', label: 'Pass@1', icon: '◎', format: (n, delta) => (n * 100).toFixed(delta ? 1 : 0) + (delta ? ' pp' : '%') },
-  { key: 'avgTokens', label: 'Avg tokens', icon: '◈', format: n => Math.round(n).toLocaleString('en-US') },
+  { key: 'avgTokens', label: 'Avg tokens', icon: '◈', format: (n, delta) => delta ? formatAverageDelta(n) : Math.round(n).toLocaleString('en-US') },
   { key: 'totalCost', label: 'Total cost', icon: '$', format: n => '$' + n.toFixed(4) },
-  { key: 'avgLatency', label: 'Avg latency', icon: '◷', format: n => Math.round(n) + ' ms' },
+  { key: 'avgLatency', label: 'Avg latency', icon: '◷', format: (n, delta) => (delta ? formatAverageDelta(n) : Math.round(n)) + ' ms' },
   { key: 'avgTurns', label: 'Avg turns', icon: '↳', format: n => n.toFixed(1) },
 ];
 
@@ -34,6 +34,7 @@ const toolShort: Record<string, string> = {
 const turnLegend = [
   { state: 'tool', label: 'Tool' }, { state: 'edit', label: 'Edit' },
   { state: 'good', label: 'Test passed' }, { state: 'bad', label: 'Test or tool failed' },
+  { state: 'divergence', label: 'First divergence' },
 ];
 const signed = (n: number, formatted: string) => n > 0 ? '+' + formatted : n < 0 ? '−' + formatted : formatted;
 
@@ -67,6 +68,7 @@ function App() {
   const [retryComparison, setRetryComparison] = useState(0);
   const [runError, setRunError] = useState('');
   const [notice, setNotice] = useState('');
+  const viewVersion = useRef(0);
 
   useEffect(() => {
     const onFocus = () => setRefresh(value => value + 1);
@@ -173,14 +175,23 @@ function App() {
   }, [view, max]);
 
   const seek = (next: number) => { setStep(next); setPlaying(false); };
+  const switchView = (next: typeof view) => {
+    if (next === view) return;
+    viewVersion.current++;
+    setView(next);
+    setPlaying(false);
+    setNotice('');
+    setRunError('');
+  };
   const openTask = (id: string) => {
     setTaskId(id);
     seek(1);
-    setView('trace');
+    switchView('trace');
   };
 
   async function rerun() {
     if (running || !config) return;
+    const startedIn = viewVersion.current;
     setPlaying(false);
     setRunError('');
     setNotice('');
@@ -201,9 +212,11 @@ function App() {
         setB(current => current === b ? run.id : current);
       }
       setRefresh(value => value + 1);
-      setNotice('Run ' + target + ' · ' + run.config.label + ' recorded · ' + passedCount + '/' + run.tasks.length + ' passed');
+      if (startedIn === viewVersion.current) {
+        setNotice('Run ' + target + ' · ' + run.config.label + ' recorded · ' + passedCount + '/' + run.tasks.length + ' passed');
+      }
     } catch (error) {
-      setRunError((error as Error).message);
+      if (startedIn === viewVersion.current) setRunError((error as Error).message);
     } finally {
       setRunning(false);
     }
@@ -249,8 +262,8 @@ function App() {
         {runError && <Banner error dismiss={() => setRunError('')}>{runError}</Banner>}
         {notice && <Banner dismiss={() => setNotice('')}>{notice}</Banner>}
         <nav className="tabs" aria-label="Replay views">
-          <button aria-current={view === 'suite' ? 'page' : undefined} onClick={() => { setView('suite'); setPlaying(false); }}><span aria-hidden="true">▦</span> Suite Overview</button>
-          <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => setView('trace')}><span aria-hidden="true">⌁</span> Time-Travel Diff</button>
+          <button aria-current={view === 'suite' ? 'page' : undefined} onClick={() => switchView('suite')}><span aria-hidden="true">▦</span> Suite Overview</button>
+          <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => switchView('trace')}><span aria-hidden="true">⌁</span> Time-Travel Diff</button>
         </nav>
         {loadError ? <Banner error retry={() => setRetryComparison(value => value + 1)}>{'Could not load comparison: ' + loadError}</Banner>
           : !loaded || (selectedA && selectedB && !diff) ? <p className="empty" role="status">Loading comparison…</p>
@@ -281,8 +294,10 @@ function App() {
                   const state = [l, r].some(turn => turn && turn.exitCode !== 0) ? 'bad' : [l, r].some(turn => turn?.testStatus === 'passed') ? 'good' : [l, r].some(turn => turn?.diff) ? 'edit' : '';
                   const label = 'Run A: ' + (l ? toolLabels[l.tool.name] : 'No turn') + ' / Run B: ' + (r ? toolLabels[r.tool.name] : 'No turn');
                   const short = [...new Set([l, r].flatMap(turn => turn ? [toolShort[turn.tool.name]] : []))].join(' / ');
-                  const description = label + ' · ' + turnLegend.find(item => item.state === (state || 'tool'))?.label;
-                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{state === 'bad' && <i className="failure-dot" />}{index + 1 === task.firstDivergence && <i className="divergence-dot" />}</button>;
+                  const divergence = index + 1 === task.firstDivergence;
+                  const description = label + ' · ' + turnLegend.find(item => item.state === (state || 'tool'))?.label +
+                    (divergence ? ' · First divergence' : '');
+                  return <button key={index} title={description} aria-label={'Turn ' + (index + 1) + ': ' + description} aria-pressed={step === index + 1} className={state} onClick={() => seek(index + 1)}>{String(index + 1).padStart(2, '0')}<small>{short}</small>{state === 'bad' && <i className="failure-dot" />}{divergence && <i className="divergence-dot" />}</button>;
                 })}
               </div>
               <div className="turn-legend" aria-label="Timeline legend">{turnLegend.map(({ state, label }) => <span key={state} className={state}>{label}</span>)}</div>
@@ -352,12 +367,15 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
           {item.label}<span>{item.id === 'all' ? diff.tasks.length : diff.tasks.filter(task => task.outcome === item.id).length}</span>
         </button>)}
       </div>
-      {visible.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Task comparison table">
-        <table>
-          <thead><tr><th>Task</th><th>Outcome</th><th>Δ Tokens</th><th>Δ Latency</th><th>Δ Turns</th><th><span className="sr-only">Open trace</span></th></tr></thead>
-          <tbody>{visible.map(item => <TaskRow key={item.taskId} item={item} open={openTask} />)}</tbody>
-        </table>
-      </div> : <p className="empty">{diff.tasks.length ? 'No tasks match this outcome.' : 'These runs have no shared tasks to compare.'}</p>}
+      {visible.length ? <>
+        <p className="table-hint">↔ Scroll for more columns</p>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Task comparison table">
+          <table>
+            <thead><tr><th>Task</th><th>Outcome</th><th>Δ Tokens</th><th>Δ Latency</th><th>Δ Turns</th><th><span className="sr-only">Open trace</span></th></tr></thead>
+            <tbody>{visible.map(item => <TaskRow key={item.taskId} item={item} open={openTask} />)}</tbody>
+          </table>
+        </div>
+      </> : <p className="empty">{diff.tasks.length ? 'No tasks match this outcome.' : 'These runs have no shared tasks to compare.'}</p>}
     </section>
   </>;
 }
