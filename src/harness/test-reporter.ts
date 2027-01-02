@@ -496,11 +496,16 @@ export const { renderTests } = new Function('tap', 'types', 'sep', 'pathToFileUR
 
 export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + String.raw`
   captureHeadersProbe();
-  import { writeSync } from 'node:fs';
+  import { readFileSync, writeSync } from 'node:fs';
+  // The reporter loads before the code under test, which shares this process.
+  // Consume the one-time key now and keep the original functions, so that code
+  // cannot write its own verdict to the record pipe.
+  const key = readFileSync(5, 'utf8');
+  const write = writeSync, stringify = JSON.stringify;
+  const send = value => write(4, key + stringify(value) + '\n');
   export default async function* (source) {
     for await (const chunk of renderTests(source, ({counts}) => {
-      writeSync(4, JSON.stringify(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0) + '\n');
-    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message), process.cwd(),
-    value => writeSync(4, JSON.stringify(value) + '\n'))) writeSync(3, chunk);
+      send(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0);
+    }, (channel, message) => write(channel === 'stdout' ? 1 : 2, message), process.cwd(), send)) write(3, chunk);
   }
 `);

@@ -100,7 +100,7 @@ function sameTestOutput(left: TraceTurn, right: TraceTurn) {
   if (a && b) return a.report === b.report && a.stdout === b.stdout && a.stderr === b.stderr && a.incomplete === b.incomplete &&
     a.stdoutBytes === b.stdoutBytes && a.stderrBytes === b.stderrBytes &&
     (a.canonical === undefined || b.canonical === undefined || sameStrings(a.canonical, b.canonical)) &&
-    sameOptionalStrings(a.stderrSegments, b.stderrSegments) &&
+    sameOptionalStrings(a.stdoutSegments, b.stdoutSegments) && sameOptionalStrings(a.stderrSegments, b.stderrSegments) &&
     (a.results === undefined || b.results === undefined || a.results === b.results);
   if (a || b) {
     const structured = (a ?? b)!;
@@ -167,6 +167,7 @@ function captureUnverifiedReasons(turn: TraceTurn, contextValid = validContext(t
     if ((output?.incomplete || output?.authored || output?.stdoutBytes || output?.stderrBytes) && !result.length) {
       result.push('test capture includes incomplete or unauthenticated data');
     }
+    if (output?.stdoutSegments !== undefined && !validStrings(output.stdoutSegments)) result.push('invalid stdout segments');
     if (output?.stderrSegments !== undefined && !validStrings(output.stderrSegments)) result.push('invalid stderr segments');
   } else if (turn.testOutput !== undefined) result.push('unexpected test output capture');
   if (turn.outputSegments !== undefined && (!validStrings(turn.outputSegments) || !turn.outputSegments.length)) {

@@ -87,7 +87,7 @@ function reportRecords() {
 
 function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = '',
   stdoutBytes?: string, stderrBytes?: string, records?: ReturnType<typeof reportRecords>, complete = false,
-  stderrSegments?: string[]): Result {
+  stdoutSegments?: string[], stderrSegments?: string[]): Result {
   const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
   const reportOverflow = Boolean(digest.split(':')[2]);
   const outputOverflow = Boolean(digest || stdout.length + stderr.length + report.length > outputLimit);
@@ -103,7 +103,7 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
   }
   const retained = reportOverflow && metadata?.results ? report + '\n[report truncated; retained test results]\n' + metadata.results : report;
   return { output, testOutput: { report: retained, stdout, stderr, incomplete: incomplete + digest, ...metadata,
-    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }), ...(stderrSegments && { stderrSegments }) },
+    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }), ...(stdoutSegments && { stdoutSegments }), ...(stderrSegments && { stderrSegments }) },
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
@@ -115,8 +115,11 @@ function nativeTests(cwd: string): Promise<Result> {
       '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
     ], {
       cwd, env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
     });
+    // Authenticate reporter records. The code under test can write to the same pipe.
+    const key = randomUUID();
+    (child.stdio as unknown as NodeJS.WritableStream[])[5].on('error', () => {}).end(key);
     const stdout = captureStream(), stderr = captureStream(), report = capture();
     const records = reportRecords();
     let passed = false, complete = false;
@@ -127,7 +130,8 @@ function nativeTests(cwd: string): Promise<Result> {
     (child.stdio[3] as NodeJS.ReadableStream).setEncoding('utf8').on('data', report.write);
     createInterface({ input: child.stdio[4] as NodeJS.ReadableStream }).on('line', line => {
       try {
-        const value = JSON.parse(line);
+        if (!line.startsWith(key)) throw new Error('Unauthenticated record');
+        const value = JSON.parse(line.slice(key.length));
         if (typeof value === 'boolean') { passed = value; complete = true; }
         else records.write(value);
       } catch { records.write({ unverified: 'invalid reporter record' }); }
@@ -137,11 +141,11 @@ function nativeTests(cwd: string): Promise<Result> {
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
-      const stderrSegments = workspaceSegments(b.prefix, cwd);
+      const stdoutSegments = workspaceSegments(a.prefix, cwd), stderrSegments = workspaceSegments(b.prefix, cwd);
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
-        c.prefix.trimEnd(), a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
+        c.prefix.trimEnd(), stdoutSegments?.join('<workspace>') ?? a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
         [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-        a.invalidBytes, b.invalidBytes, records, complete, stderrSegments));
+        a.invalidBytes, b.invalidBytes, records, complete, stdoutSegments, stderrSegments));
     });
   });
 }

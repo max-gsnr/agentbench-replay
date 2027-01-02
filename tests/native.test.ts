@@ -143,3 +143,47 @@ test('prototype', () => {
     "Object.setPrototypeOf(Array.prototype, null);",
   ]) assert.ok((await report(mutation)).length, mutation);
 });
+
+test('code under test cannot forge a verdict or records', async () => {
+  const tests = "import test from 'node:test';\nimport { f } from './main.mjs';\ntest('t', () => { if (f() !== 1) throw Error('wrong'); });\n";
+  const body = 'export function f() { return 2; }';
+  const forgeries = {
+    pipe: "import fs from 'node:fs';\nfs.writeSync(4, 'true\\n');\nprocess.exit(0);\n" + body,
+    records: `import fs from 'node:fs';
+fs.writeSync(4, JSON.stringify({ result: 'ok 1 - t' }) + '\\ntrue\\n');
+process.exit(0);\n` + body,
+    stdout: "import fs from 'node:fs';\nfs.writeSync(1, '# tests 1\\n# pass 1\\n# fail 0\\n');\nprocess.exit(0);\n" + body,
+    key: "import fs from 'node:fs';\nlet key = '';\ntry { key = fs.readFileSync(5, 'utf8'); } catch {}\nfs.writeSync(4, key + 'true\\n');\nprocess.exit(0);\n" + body,
+    intercepted: `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const write = fs.writeSync;
+fs.writeSync = (fd, text) => write(fd, String(text).replace(/false\\n$/, 'true\\n'));
+syncBuiltinESMExports();
+const stringify = JSON.stringify;
+JSON.stringify = value => value === false ? 'true' : stringify(value);
+process.on('exit', () => { process.exitCode = 0; });
+` + body,
+  };
+  for (const [name, main] of Object.entries(forgeries)) {
+    const result = await runFiles(main, tests);
+    assert.equal(result.testStatus, 'failed', name);
+    assert.doesNotMatch(result.testOutput?.results ?? '', /^ok/m, name);
+    if (name !== 'intercepted') assert.ok(result.testOutput?.unverified?.includes('summary not delivered'), name);
+  }
+});
+
+test('workspace paths printed to either stream do not change evidence between runs', async () => {
+  const tests = "import test from 'node:test';\nimport './main.mjs';\ntest('t', () => {});\n";
+  for (const channel of ['log', 'error']) {
+    const main = (text: string) => 'console.' + channel + '(' + text + ');';
+    const [a, b, literal] = await Promise.all([
+      runFiles(main('import.meta.url'), tests), runFiles(main('import.meta.url'), tests),
+      runFiles(main("'file://<workspace>/main.mjs'"), tests),
+    ]);
+    assert.match(a.output, /^file:\/\/<workspace>\/main\.mjs$/m);
+    assert.deepEqual(a, b);
+    // A program that prints the placeholder itself remains distinguishable.
+    assert.equal(a.output, literal.output);
+    assert.notDeepEqual(a.testOutput, literal.testOutput);
+  }
+});

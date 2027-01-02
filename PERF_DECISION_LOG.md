@@ -4,7 +4,7 @@
 
 **Reproduce:** After `npm ci` on Node.js 22.12 or later, run `npm run bench` for absolute timings, or `npm run bench:paired -- <checkout>` to compare evidence, elapsed time and recorded agent latency with another revision.
 
-Latest: [Round 20](#round-20--native-execution-is-the-only-path).
+Latest: [Round 21](#round-21--verdicts-the-code-under-test-cannot-forge), including [known limits](#known-limits). The policy change is in [Round 20](#round-20--native-execution-is-the-only-path).
 
 ## Before and after
 
@@ -966,3 +966,23 @@ The AST agent makes an extra syntax-check call in every task, which costs a proc
 **Cost.** Two suites take 1847 ms instead of 23 ms. That is the price of starting real processes, and it is accepted.
 
 **Guard.** A test runs every fixture under its own ID and as an unfamiliar task and requires identical evidence. `bench:paired` now reports recorded agent latency as well as elapsed time. The worker profilers and cross-host baseline files were removed with the code they measured.
+
+## Round 21 — verdicts the code under test cannot forge
+
+**Finding.** The structured reporter introduced during the audit rounds sent its verdict over an unauthenticated pipe in the same process as the agent's code. A module that wrote `true` to file descriptor 4 and exited scored a pass with no tests run, and the trace was marked fully verified. The original TAP parser had an equivalent hole through stdout. Four of five forgeries in the new test passed on Round 20 (`2da0934`). None pass now.
+
+**Change.** The parent sends a random key on a separate pipe. The reporter reads it to the end before any fixture code loads, keeps the original write and serialization functions, and prefixes each record. Unauthenticated records are rejected and make the trace unverified.
+
+**Finding.** The structured reporter also stopped replacing the workspace path in stdout, which the original did. Code that logged its own location produced a different trace in every run. Both streams now use the same replacement, and retain segments so a program that prints the literal placeholder remains distinguishable.
+
+**Measurements.** [Eleven pairs](docs/performance/round-21-authenticated-vs-round-20.json) against Round 20 have identical evidence. Suite time is 1841 ms for both. AST minus Grep recorded latency is +36.3 ms before and +36.6 ms after. All 68 tests pass on Node 24.16.0 and 22.12.0.
+
+### Known limits
+
+These predate the optimization work and are not fixed here. Consider them before drawing conclusions about live agents.
+
+- **Tests share a process with the code they test.** Code can still replace `assert.equal` with a no-op and pass. This was confirmed on the current revision. Closing it needs assertions that run outside the agent's process, or hidden tests and review of passing patches.
+- **Live agents see this project's test report, not Node's.** It is deterministic and complete but omits stack traces and source locations. All agents see the same format. It is less representative of normal development.
+- **One attempt per task, in a fixed order.** Pass rates have no confidence interval, and latency is not counterbalanced between agents.
+- **Eight small synthetic tasks.** The scripted agents apply predetermined and sometimes different patches. Their gap demonstrates the replay UI. It is not evidence about grep or AST retrieval.
+- **Paths inside assertion values are not replaced.** They can produce a false difference, never a false match.

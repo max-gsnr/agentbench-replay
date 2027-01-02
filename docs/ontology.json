@@ -55,9 +55,9 @@
     "links": {"invokes": ["native"]}
   },
   "native": {
-    "summary": "Spawn node --test with restricted filesystem reads, separate report and record pipes, and a timeout. Scripted and provider code both take this route. Use an isolated environment for live runs.",
+    "summary": "Spawn node --test with restricted filesystem reads, separate report and record pipes, a one-time key that authenticates reporter records, and a timeout. Scripted and provider code both take this route. Use an isolated environment for live runs.",
     "code": ["src/harness/tools.ts#nativeTests", "src/harness/test-reporter.ts#childReporter", "src/harness/tools.ts#captureStream"],
-    "tests": ["tests run in a separate process", "a hostile throw", "native checks resolve"],
+    "tests": ["tests run in a separate process", "code under test cannot forge", "workspace paths printed", "a hostile throw", "native checks resolve"],
     "links": {"uses": ["reporting"]}
   },
   "reporting": {
