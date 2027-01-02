@@ -979,10 +979,42 @@ The AST agent makes an extra syntax-check call in every task, which costs a proc
 
 ### Known limits
 
-These predate the optimization work and are not fixed here. Consider them before drawing conclusions about live agents.
+These predate the optimization work. Round 22 fixed the first one. Consider them before drawing conclusions about live agents.
 
-- **Tests share a process with the code they test.** Code can still replace `assert.equal` with a no-op and pass. This was confirmed on the current revision. Closing it needs assertions that run outside the agent's process, or hidden tests and review of passing patches.
+- **Tests share a process with the code they test.** Fixed in [Round 22](#round-22--assertions-the-code-under-test-cannot-reach).
 - **Live agents see this project's test report, not Node's.** It is deterministic and complete but omits stack traces and source locations. All agents see the same format. It is less representative of normal development.
 - **One attempt per task, in a fixed order.** Pass rates have no confidence interval, and latency is not counterbalanced between agents.
 - **Eight small synthetic tasks.** The scripted agents apply predetermined and sometimes different patches. Their gap demonstrates the replay UI. It is not evidence about grep or AST retrieval.
 - **Paths inside assertion values are not replaced.** They can produce a false difference, never a false match.
+
+## Round 22 — assertions the code under test cannot reach
+
+**Finding.** Code under test could replace `assert.equal` with a no-op and score a pass, because the assertions ran in its process. The extended forgery test reproduces this on Round 21 (`e899062`).
+
+**Change.** The tests and the code now run in two processes connected by one socket. The [stand-in module](src/harness/isolation.ts) forwards calls synchronously in both directions, because tests use return values and callbacks such as `clock` and `job.run` synchronously. Plain data is copied. Functions and class instances are references. The code runs its microtasks and timers only when the test process yields, so the limiter's same-tick race test still tests a race.
+
+The test process treats every message as hostile. It exposes only the callbacks and objects that a test passed, and refuses paths such as `object.constructor.constructor` that would run code beside the assertions. The code's process cannot use `process.kill` or the debugger signal. Without that, it could open a debugger in the harness.
+
+**Checks.** Direct protocol attacks, malformed messages and patched assertions, runners and prototypes all fail. Removing either exposure guard makes the attack test fail. In 31 programs compared with Round 21, 27 gave identical evidence. The others:
+
+| Program | Difference |
+| --- | --- |
+| Test class extends a class from the code | Fails with an explanation. Previously worked |
+| Mocked `Date` in the test | Does not reach the code. Previously worked |
+| Failed assertion on a class instance | Same verdict. Its fields are no longer shown |
+| Custom error class | Same verdict, one fewer uncertainty reason. Still unverified |
+
+No bundled fixture does any of these. See [writing fixture tests](docs/architecture.md#writing-fixture-tests).
+
+**Measurements.** [Eleven pairs](docs/performance/round-22-isolated-vs-round-21.json) against Round 21 on Node 24.16.0, Apple M5, have identical evidence. The processes start in parallel.
+
+| Median of 11 | Round 21 | Round 22 |
+| --- | ---: | ---: |
+| Two suites | 1845 ms | 1918 ms |
+| Grep agent, per task | 95.0 ms | 99.8 ms |
+| AST agent, per task | 131.6 ms | 135.6 ms |
+| AST minus Grep | +36.0 ms | +35.6 ms |
+
+All 74 tests pass on Node 24.16.0 and 22.12.0. The suite and bundled recordings are unchanged. No live provider was called.
+
+**Still open.** A pass now means the code returned what the tests expected. It does not mean the repair is general. Agents can read the tests, so they can return the expected answers for those inputs. Detecting that needs hidden tests. The processes also run as the same user and are not a security sandbox. Run model-written code only in a disposable environment.

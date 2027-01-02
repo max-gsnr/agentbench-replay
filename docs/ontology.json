@@ -58,7 +58,13 @@
     "summary": "Spawn node --test with restricted filesystem reads, separate report and record pipes, a one-time key that authenticates reporter records, and a timeout. Scripted and provider code both take this route. Use an isolated environment for live runs.",
     "code": ["src/harness/tools.ts#nativeTests", "src/harness/test-reporter.ts#childReporter", "src/harness/tools.ts#captureStream"],
     "tests": ["tests run in a separate process", "code under test cannot forge", "workspace paths printed", "a hostile throw", "native checks resolve"],
-    "links": {"uses": ["reporting"]}
+    "links": {"uses": ["reporting", "isolation"]}
+  },
+  "isolation": {
+    "summary": "Run the tests and the code under test in separate processes. A generated main.mjs forwards calls, callbacks and promises over a socket, and the test process exposes only what a test passed. The bridge lives inside JavaScript template strings.",
+    "code": ["src/harness/isolation.ts#importedNames", "src/harness/isolation.ts#standInModule", "src/harness/isolation.ts#codeSide", "src/harness/tools.ts#nativeTests"],
+    "tests": ["code under test cannot forge", "the test process does not expose", "malformed or abandoned", "code under test cannot signal", "values, callbacks and async order", "failures outside a call", "tests must import"],
+    "links": {"supplies": ["verification"]}
   },
   "reporting": {
     "summary": "Render TAP and canonical records from test events, retain assertion details and flag incomplete capture. Shared reporter functions live inside a JavaScript template string.",
