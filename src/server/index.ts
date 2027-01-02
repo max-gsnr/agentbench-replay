@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
+import { maxAttempts, validAttempts } from '../harness/attempts.js';
 import { diffRuns } from '../harness/diff.js';
 import { isConfig, runEval, selectTasks } from '../harness/runner.js';
 import { RunStore } from '../harness/store.js';
@@ -129,12 +130,15 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
         if (input.taskIds !== undefined && (!Array.isArray(input.taskIds) || input.taskIds.some((id: unknown) => typeof id !== 'string'))) {
           throw new RequestError(400, 'taskIds must be an array of task IDs');
         }
+        if (input.attempts !== undefined && !validAttempts(input.attempts)) {
+          throw new RequestError(400, 'attempts must be a whole number from 1 to ' + maxAttempts);
+        }
         try { selectTasks(input.taskIds); }
         catch (error) { throw new RequestError(400, (error as Error).message); }
         if (active) throw new RequestError(409, 'A local run is already active');
         active = true;
         try {
-          const run = await runEval(input.config, { taskIds: input.taskIds });
+          const run = await runEval(input.config, { taskIds: input.taskIds, attempts: input.attempts });
           await store.save(run);
           return json(res, 201, run);
         } finally { active = false; }

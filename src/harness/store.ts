@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/
 import { dirname, join } from 'node:path';
 import type { EvalRun, RunSummary } from '../types.js';
 import { FileCache } from '../file-cache.js';
+import { groupAttempts, summarizeRun, validAttempts } from './attempts.js';
 import { freezeLoadedRecording } from './diff.js';
 
 export function validRunId(id: string) {
@@ -14,6 +15,12 @@ export async function readRun(path: string): Promise<EvalRun> {
   if (!value || typeof value.id !== 'string' || !validRunId(value.id) ||
       typeof value.createdAt !== 'string' || typeof value.config?.id !== 'string' || !Array.isArray(value.tasks)) {
     throw new Error('Invalid run file');
+  }
+  // A missing attempt would silently change the pass rate.
+  const groups = [...groupAttempts(value).values()];
+  if (value.attempts !== undefined && (!validAttempts(value.attempts) ||
+      groups.length * value.attempts !== value.tasks.length || groups.some(group => group.length !== value.attempts))) {
+    throw new Error('Invalid run file: recorded attempts do not match the planned number');
   }
   return value;
 }
@@ -56,10 +63,7 @@ export async function writeRun(path: string, run: EvalRun, overwrite = false) {
 export class RunStore {
   private readonly cache = new FileCache(async path => {
     const run = freezeLoadedRecording(await readRun(path));
-    const summary: RunSummary = Object.freeze({
-      id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length,
-      passedCount: run.tasks.filter(task => task?.passed === true).length,
-    });
+    const summary: RunSummary = Object.freeze(summarizeRun(run));
     return { run, summary };
   }, 8 * 1024 * 1024);
 

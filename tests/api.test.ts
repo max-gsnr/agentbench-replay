@@ -48,6 +48,9 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   assert.equal((await post({ config: 'openai-compatible' })).status, 400);
   assert.equal((await post({ config: 'ast-lsp-v2', taskIds: [] })).status, 400);
   assert.equal((await post({ config: 'ast-lsp-v2', taskIds: ['unknown'] })).status, 400);
+  for (const attempts of [0, 101, 1.5, '2', null]) {
+    assert.equal((await post({ config: 'ast-lsp-v2', taskIds: ['cron-next-run'], attempts })).status, 400);
+  }
   assert.equal((await post({}, { body: '{' })).status, 400);
   assert.equal((await post({}, { headers: { 'Content-Type': 'application/json', Origin: 'https://example.test' } })).status, 403);
 
@@ -82,4 +85,24 @@ test('HTTP API lists tasks, runs and compares real traces, and handles empty and
   assert.equal((await get(runPath)).status, 404);
   assert.equal((await get(diffPath)).status, 404);
   assert.equal((await (await get('/api/runs')).json()).length, 1);
+});
+
+test('HTTP API records repeated attempts', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'agentbench-api-attempts-'));
+  const app = createApp({ runsDir: folder, webDir: folder });
+  await new Promise<void>(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => app.close(error => error ? reject(error) : resolve()));
+    await rm(folder, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + (app.address() as { port: number }).port + '/api/';
+  const response = await fetch(base + 'runs/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ config: 'ast-lsp-v2', taskIds: ['cron-next-run'], attempts: 2 }) });
+  assert.equal(response.status, 201);
+  const { id } = await response.json();
+  const [summary] = await (await fetch(base + 'runs')).json();
+  assert.deepEqual([summary.taskCount, summary.attemptCount, summary.passedCount], [1, 2, 2]);
+  const diff = await (await fetch(base + 'diff?' + new URLSearchParams({ a: id, b: id }))).json();
+  assert.deepEqual(diff.tasks[0].attempts, { a: { passed: 2, total: 2 }, b: { passed: 2, total: 2 } });
+  assert.ok(diff.passIntervals);
 });

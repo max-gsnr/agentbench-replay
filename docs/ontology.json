@@ -66,6 +66,12 @@
     "tests": ["hidden tests accept every", "a task passes only if", "live agents are scored", "code under test cannot read", "scoring fails closed"],
     "links": {"uses": ["native"], "reads": ["fixtures"], "supplies": ["trace", "comparison"]}
   },
+  "attempts": {
+    "summary": "Repeat every task and compare pass rates. Entries sharing a task ID are its attempts. Metrics average attempts within a task, and intervals combine exact per-task limits. They cover chance on these tasks, not other tasks.",
+    "code": ["src/harness/attempts.ts#groupAttempts", "src/harness/attempts.ts#passRate", "src/harness/attempts.ts#passRateChange", "src/harness/runner.ts#runEval", "src/harness/diff.ts#compareOutcomes"],
+    "tests": ["repeated attempts run the whole", "exact limits match", "intervals cover the true", "repeated attempts call a task", "metrics average attempts", "recordings with missing attempts", "CLI records attempts", "HTTP API records repeated"],
+    "links": {"repeats": ["execution"], "supplies": ["comparison", "metrics", "inspector"]}
+  },
   "isolation": {
     "summary": "Run the tests and the code under test in separate processes. A generated main.mjs forwards calls, callbacks and promises over a socket, and the test process exposes only what a test passed. The bridge lives inside JavaScript template strings.",
     "code": ["src/harness/isolation.ts#importedNames", "src/harness/isolation.ts#standInModule", "src/harness/isolation.ts#codeSide", "src/harness/tools.ts#nativeTests"],
@@ -123,7 +129,7 @@
   },
   "metrics": {
     "summary": "Overview filters outcomes and formats pass@1, average tokens, total cost, average latency and turns. A positive pass rate delta is favorable. Other measures favor decreases.",
-    "code": ["src/types.ts#Metrics", "src/harness/diff.ts#accumulate", "web/src/main.tsx#Overview", "web/src/metrics.ts#metricDirection", "web/src/metrics.ts#costDigits"],
+    "code": ["src/types.ts#Metrics", "src/harness/diff.ts#attemptMean", "web/src/main.tsx#Overview", "web/src/metrics.ts#metricDirection", "web/src/metrics.ts#costDigits"],
     "tests": ["metric deltas", "cost precision", "average deltas"],
     "links": {"reads": ["trace"]}
   },

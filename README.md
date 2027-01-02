@@ -13,7 +13,7 @@ npm run serve
 
 Open **http://127.0.0.1:4173**. The checked-in recordings are executions of two **scripted** local agents, not transcripts from a model. Suite Overview compares the shared tasks; open any row to scrub its synchronized trace. Use **← / →** to step, or **Jump to Divergence** to find the first meaningful tool-level difference. Choose Run A or Run B next to **Live Re-run** to replay that recording's scripted config and task selection. Use **Refresh** to load recordings added by the CLI without leaving the trace.
 
-The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. New runs are also scored by hidden tests that the agent never sees, and a task passes only if both sets pass. The bundled recordings predate them. Each task gets one attempt per run. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
+The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. New runs are also scored by hidden tests that the agent never sees, and a task passes only if both sets pass. The bundled recordings predate them. Each task gets one attempt unless you pass `--attempts`. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
 
 ## CLI
 
@@ -21,11 +21,14 @@ The default comparison is **5/8 → 7/8**: three improvements, one regression, a
 npm run cli -- list-tasks
 npm run cli -- run --config ast-lsp-v2 --task async-dag-scheduler
 npm run cli -- run --config baseline-grep-v1 --out runs/my-baseline.json
+npm run cli -- run --config ast-lsp-v2 --attempts 5
 npm run cli -- diff runs/my-baseline.json runs/ast-lsp-v2.json
 npm run generate-runs
 ```
 
 Skip `--task` to run all eight tasks. Without `--out`, the CLI saves the trace to `runs/` under a new ID. Use a lowercase alphanumeric/hyphen JSON filename in `runs/` to make a custom recording visible in the UI. Existing recordings are protected unless you also pass `--force`. The `generate-runs` script intentionally replaces the two bundled recordings.
+
+Model results vary, so one attempt per task is weak evidence. `--attempts <n>` (up to 100) repeats every task and reports the pass rate with an approximate 95% interval. Comparing two repeated runs calls a task improved or regressed only if the change exceeds chance; otherwise it is `inconclusive`. Intervals describe repeats of these tasks, not performance on other tasks. Live runs cost that many times more, and a provider error ends the run without saving it. See [reading repeated attempts](docs/architecture.md#reading-repeated-attempts).
 
 If a repair passes the visible tests but fails the hidden ones, `run` names the task. Comparing recordings scored by different tests sets `mixedScoring`, because their outcomes are not directly comparable.
 

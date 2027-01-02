@@ -35,5 +35,6 @@ Check harness changes with `npm run -s bench:paired -- <checkout>`. Evidence mus
 - Use `npm test` and `npm run build` for full verification. For focused tests use e.g. `node --import tsx --test tests/harness.test.ts`.
 - Native tests resolve symlinked temporary roots before granting access to the workspace. Keep permission grants limited to the workspace and TypeScript.
 - Preserve the two checked-in recordings when experimenting. `npm run generate-runs` overwrites both. Use a fresh output path or in-memory `runScriptedPair()` for comparisons.
+- Attempts at a task share its ID in `EvalRun.tasks`. Group them with `groupAttempts`, never drop a failed or interrupted attempt, and do not claim a change that `compareOutcomes` calls inconclusive.
 - Check both pass outcomes and trace completeness. A known divergence can coexist with an unverified comparison.
 - Keep provider execution opt-in and CLI-only.
