@@ -27,7 +27,8 @@ function evidence({ tasks }: EvalRun) {
       return { step, thought, context, tool, exitCode, diff, testStatus, result };
     }),
   }));
-  return tasks.map(({ latencyMs, turns, ...task }) => ({
+  // Hidden results are not agent evidence, and older references lack them.
+  return tasks.map(({ latencyMs, hidden, turns, ...task }) => ({
     ...task, turns: turns.map(({ latencyMs, ...turn }) => turn),
   }));
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { hiddenTests } from '../tasks/hidden.js';
 import { suite, scriptedEdit } from '../tasks/suite.js';
-import type { AgentConfig, ConfigId, EvalRun, EvalTask, TaskTrace, TraceTurn } from '../types.js';
+import type { AgentConfig, ConfigId, EvalRun, EvalTask, HiddenResult, TaskTrace, TraceTurn } from '../types.js';
 import { openAIProvider, type AgentAction } from './providers.js';
 import { Workspace } from './tools.js';
 
@@ -31,6 +32,7 @@ async function runTask(task: EvalTask, config: ConfigId, provider?: ReturnType<t
   const workspace = await Workspace.create(task);
   const turns: TraceTurn[] = [];
   let passed = false;
+  let hidden: HiddenResult;
   async function perform({ tool, args, thought, usage }: AgentAction, providerMs = 0) {
     if (tool === 'finish') return;
     const start = performance.now();
@@ -79,12 +81,14 @@ async function runTask(task: EvalTask, config: ConfigId, provider?: ReturnType<t
       }
       await perform({ tool: 'run_tests', args: {}, thought: 'Run the unchanged fixture tests and record their result.' });
     }
+    // The agent is done. Scoring is not one of its turns and adds no latency.
+    hidden = await workspace.score(hiddenTests(task.id));
   } finally {
     await workspace.close();
   }
 
   return {
-    taskId: task.id, title: task.title, passed, turns,
+    taskId: task.id, title: task.title, passed: passed && hidden.passed, hidden, turns,
     tokens: turns.reduce((sum, turn) => sum + turn.tokens, 0),
     cost: turns.reduce((sum, turn) => sum + turn.cost, 0),
     latencyMs: turns.reduce((sum, turn) => sum + turn.latencyMs, 0),

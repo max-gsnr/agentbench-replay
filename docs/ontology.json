@@ -28,7 +28,7 @@
     "summary": "Select unique tasks, run them one at a time in the requested order so tasks do not compete while their latency is recorded, and clean up each workspace. Successful edits invalidate earlier passes.",
     "code": ["src/harness/runner.ts#configs", "src/harness/runner.ts#selectTasks", "src/harness/runner.ts#runEval", "src/harness/runner.ts#runTask"],
     "tests": ["scripted pair reproduces", "equivalent reruns"],
-    "links": {"invokes": ["scripted"], "cliOnly": ["provider"], "creates": ["workspace", "trace"], "reads": ["fixtures"]}
+    "links": {"invokes": ["scripted", "hidden"], "cliOnly": ["provider"], "creates": ["workspace", "trace"], "reads": ["fixtures"]}
   },
   "workspace": {
     "summary": "Materialize fixture files in a temporary directory, link TypeScript, dispatch tool requests and remove temporary files on close.",
@@ -59,6 +59,12 @@
     "code": ["src/harness/tools.ts#nativeTests", "src/harness/test-reporter.ts#childReporter", "src/harness/tools.ts#captureStream"],
     "tests": ["tests run in a separate process", "code under test cannot forge", "workspace paths printed", "a hostile throw", "native checks resolve"],
     "links": {"uses": ["reporting", "isolation"]}
+  },
+  "hidden": {
+    "summary": "After an agent finishes, run tests it never sees. A task passes only if its final source passes both visible and hidden tests. Results are stored beside the turns, add no agent latency and carry a version so mixed scoring is flagged.",
+    "code": ["src/tasks/hidden.ts#hiddenTests", "src/harness/tools.ts#Workspace.score", "src/harness/runner.ts#runTask", "src/types.ts#HiddenResult"],
+    "tests": ["hidden tests accept every", "a task passes only if", "live agents are scored", "code under test cannot read", "scoring fails closed"],
+    "links": {"uses": ["native"], "reads": ["fixtures"], "supplies": ["trace", "comparison"]}
   },
   "isolation": {
     "summary": "Run the tests and the code under test in separate processes. A generated main.mjs forwards calls, callbacks and promises over a socket, and the test process exposes only what a test passed. The bridge lives inside JavaScript template strings.",

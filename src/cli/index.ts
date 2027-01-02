@@ -46,6 +46,11 @@ async function main(command: string | undefined, args: string[]) {
       if (values.out !== undefined) await writeRun(path, result, values.force);
       else await new RunStore(resolve('runs')).save(result);
       console.log(result.tasks.filter(task => task.passed).length + '/' + result.tasks.length + ' passed · ' + path);
+      for (const task of result.tasks) {
+        if (task.hidden && !task.hidden.passed && task.turns.at(-1)?.testStatus === 'passed') {
+          console.log(task.taskId + ': passed the visible tests but failed the hidden tests');
+        }
+      }
       break;
     }
     case 'diff': {

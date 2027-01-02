@@ -250,9 +250,10 @@ export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
     const outcome: Outcome = task.passed
       ? (compare.passed ? 'both_passed' : 'regressed')
       : (compare.passed ? 'improved' : 'both_failed');
+    const mixedScoring = task.hidden?.version !== compare.hidden?.version;
     const aTurns = recordedTurns(task), bTurns = recordedTurns(compare);
     tasks.push({
-      taskId: task.taskId, title: task.title, outcome, ...compareTurns(aTurns, bTurns,
+      taskId: task.taskId, title: task.title, outcome, ...(mixedScoring && { mixedScoring }), ...compareTurns(aTurns, bTurns,
         validateImmutableTurns(aTurns, a), validateImmutableTurns(bTurns, b)),
       delta: { tokens: compare.tokens - task.tokens, cost: compare.cost - task.cost,
         latencyMs: compare.latencyMs - task.latencyMs, turns: (bTurns?.length ?? 0) - (aTurns?.length ?? 0) },

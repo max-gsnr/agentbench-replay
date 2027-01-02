@@ -32,10 +32,20 @@ export interface TraceTurn {
     unverified?: string[]; canonical?: string[]; results?: string; authored?: string;
     stdoutSegments?: string[]; stderrSegments?: string[] };
 }
+/** Result of tests the agent never sees, run once after it finishes. */
+export interface HiddenResult {
+  passed: boolean;
+  /** Hash of the hidden tests, so scores from different versions are not compared. */
+  version: string;
+  output: string;
+  unverified: string[];
+}
 export interface TaskTrace {
   taskId: string;
   title: string;
+  /** The visible tests pass on the final source and, if recorded, so do the hidden tests. */
   passed: boolean;
+  hidden?: HiddenResult;
   turns: TraceTurn[];
   tokens: number;
   cost: number;
@@ -66,6 +76,8 @@ export interface TaskDiff {
   taskId: string;
   title: string;
   outcome: Outcome;
+  /** The two sides were not scored by the same tests, so the outcome is not a fair comparison. */
+  mixedScoring?: true;
   firstDivergence: number | null;
   comparison: Comparison;
   firstUnverified: number | null;

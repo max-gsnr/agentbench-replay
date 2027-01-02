@@ -13,7 +13,7 @@ npm run serve
 
 Open **http://127.0.0.1:4173**. The checked-in recordings are executions of two **scripted** local agents, not transcripts from a model. Suite Overview compares the shared tasks; open any row to scrub its synchronized trace. Use **← / →** to step, or **Jump to Divergence** to find the first meaningful tool-level difference. Choose Run A or Run B next to **Live Re-run** to replay that recording's scripted config and task selection. Use **Refresh** to load recordings added by the CLI without leaving the trace.
 
-The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. Each task gets one attempt per run. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
+The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. New runs are also scored by hidden tests that the agent never sees, and a task passes only if both sets pass. The bundled recordings predate them. Each task gets one attempt per run. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
 
 ## CLI
 
@@ -26,6 +26,8 @@ npm run generate-runs
 ```
 
 Skip `--task` to run all eight tasks. Without `--out`, the CLI saves the trace to `runs/` under a new ID. Use a lowercase alphanumeric/hyphen JSON filename in `runs/` to make a custom recording visible in the UI. Existing recordings are protected unless you also pass `--force`. The `generate-runs` script intentionally replaces the two bundled recordings.
+
+If a repair passes the visible tests but fails the hidden ones, `run` names the task. Comparing recordings scored by different tests sets `mixedScoring`, because their outcomes are not directly comparable.
 
 Task comparison is separate from test outcome. It is `equal`, `different`, or `unverified`. An unverified task may have known differences (`firstDivergence`), but one or more turns could not be fully compared (`firstUnverified`). Older test recordings without completeness metadata are unverified; rerun them for a verified comparison.
 
@@ -49,7 +51,7 @@ Use `npm run bench:paired -- <checkout>` to compare against another trusted chec
 
 See the [architecture walkthrough and code map](docs/architecture.md) for the execution flow and searchable ontology. After installing dependencies, run `npm run -s map` to list concepts or `npm run -s map -- comparison` to find the relevant source, tests and connected concepts.
 
-- `src/tasks/`: synthetic starter files and unchanged Node test fixtures; the scripted policies carry predetermined candidate patches.
+- `src/tasks/`: synthetic starter files and unchanged Node test fixtures, plus hidden tests used only for scoring; the scripted policies carry predetermined candidate patches.
 - `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and fixture tests run in Node subprocesses. The code under test has its own process, separate from the assertions. Traces are saved as JSON. The comparison engine aligns shared tasks by ID and turns by array position.
 - `src/server/` and `web/`: local HTTP API with a React/Vite interface; the server binds to loopback by default.
 - `tests/`: fixture, tool, replay, comparison, and HTTP integration tests. Run `npm test` and `npm run build` locally.

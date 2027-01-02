@@ -1018,3 +1018,28 @@ No bundled fixture does any of these. See [writing fixture tests](docs/architect
 All 74 tests pass on Node 24.16.0 and 22.12.0. The suite and bundled recordings are unchanged. No live provider was called.
 
 **Still open.** A pass now means the code returned what the tests expected. It does not mean the repair is general. Agents can read the tests, so they can return the expected answers for those inputs. Detecting that needs hidden tests. The processes also run as the same user and are not a security sandbox. Run model-written code only in a disposable environment.
+
+## Round 23 — hidden tests decide the score
+
+**Finding.** Agents can read the visible tests, so a repair that only returns the expected answers could score a pass. For each of the eight tasks, a test now includes such a repair. All eight pass the visible tests.
+
+**Change.** After an agent's last action, the runner executes [hidden tests](src/tasks/hidden.ts) once against the final source. A task passes only if both sets pass. The hidden tests check behavior that the description or visible tests already specify, with other inputs. They accept all eight complete fixes and reject all eight fitted repairs.
+
+**Keeping them hidden.** They are not part of the task object that prompts, tools and workspaces are built from. A test drives the live provider path with a mocked endpoint and finds no hidden test title in any request or turn. The code under test could previously read its whole workspace. It can now read only its own source and dependencies. Restoring the old permission makes the leak test fail.
+
+**Live prompt.** It now says that further tests with other inputs decide the result. All live agents receive it. Results from earlier prompts are not comparable.
+
+**Comparisons.** Each result records a hash of its hidden tests. If two recordings were scored differently, the comparison sets `mixedScoring` and the replay says so. The bundled recordings are unchanged and have no hidden results.
+
+**Measurements.** [Eleven pairs](docs/performance/round-23-hidden-vs-round-22.json) against Round 22 (`2227cf9`) on Node 24.16.0, Apple M5. Agent evidence is identical and scores remain 5/8 and 7/8.
+
+| Median of 11 | Round 22 | Round 23 |
+| --- | ---: | ---: |
+| Grep agent, per task | 99.5 ms | 99.0 ms |
+| AST agent, per task | 134.0 ms | 134.1 ms |
+| AST minus Grep | +34.9 ms | +35.1 ms |
+| Two suites | 1900 ms | 3531 ms |
+
+Scoring nearly doubles suite time and is not charged to agents. All 79 tests pass on Node 24.16.0 and 22.12.0. No live provider was called.
+
+**Still open.** The hidden tests are in this repository. If it is public, future models may have trained on them, and an agent with web access could find them. Keep a private set for results you publish. There is still one attempt per task, and eight small tasks are too few to rank similar agents.

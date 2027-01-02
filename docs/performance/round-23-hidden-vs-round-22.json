@@ -1,0 +1,217 @@
+{
+  "node": "v24.16.0",
+  "os": "darwin",
+  "cpu": "Apple M5",
+  "reference": "2227cf9e606dca9db355385ffdf876cea1b17c8c",
+  "evidence": "all task fields except latency",
+  "parallelism": 10,
+  "warmupPairs": 1,
+  "trials": 11,
+  "medianMs": {
+    "reference": 1899.8335000000006,
+    "candidate": 3530.7399159999986
+  },
+  "medianPairedSpeedup": 0.538489662708082,
+  "candidateWins": 0,
+  "medianAgentLatencyPerTaskMs": {
+    "reference": {
+      "grep": 99.5,
+      "ast": 134,
+      "delta": 34.875
+    },
+    "candidate": {
+      "grep": 99,
+      "ast": 134.125,
+      "delta": 35.125
+    }
+  },
+  "samples": [
+    {
+      "referenceFirst": true,
+      "reference": 1910.7664169999998,
+      "candidate": 3548.8518330000006,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.75,
+          "ast": 135.375,
+          "delta": 35.625
+        },
+        "candidate": {
+          "grep": 99.875,
+          "ast": 134.375,
+          "delta": 34.5
+        }
+      }
+    },
+    {
+      "referenceFirst": false,
+      "reference": 1898.074999999999,
+      "candidate": 3551.7132920000004,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.125,
+          "ast": 134.375,
+          "delta": 35.25
+        },
+        "candidate": {
+          "grep": 99.875,
+          "ast": 135,
+          "delta": 35.125
+        }
+      }
+    },
+    {
+      "referenceFirst": true,
+      "reference": 1897.8732500000006,
+      "candidate": 3524.4376660000016,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.875,
+          "ast": 133.25,
+          "delta": 33.375
+        },
+        "candidate": {
+          "grep": 99,
+          "ast": 134.375,
+          "delta": 35.375
+        }
+      }
+    },
+    {
+      "referenceFirst": false,
+      "reference": 1898.2763749999976,
+      "candidate": 3527.477167000001,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.125,
+          "ast": 133.875,
+          "delta": 34.75
+        },
+        "candidate": {
+          "grep": 99.125,
+          "ast": 134.625,
+          "delta": 35.5
+        }
+      }
+    },
+    {
+      "referenceFirst": true,
+      "reference": 1899.8335000000006,
+      "candidate": 3518.3644999999997,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 98.25,
+          "ast": 135.5,
+          "delta": 37.25
+        },
+        "candidate": {
+          "grep": 98.5,
+          "ast": 134.125,
+          "delta": 35.625
+        }
+      }
+    },
+    {
+      "referenceFirst": false,
+      "reference": 1905.0217090000006,
+      "candidate": 3531.5907499999958,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.5,
+          "ast": 135,
+          "delta": 35.5
+        },
+        "candidate": {
+          "grep": 99.125,
+          "ast": 133.25,
+          "delta": 34.125
+        }
+      }
+    },
+    {
+      "referenceFirst": true,
+      "reference": 1901.6034579999978,
+      "candidate": 3530.7399159999986,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.625,
+          "ast": 134,
+          "delta": 34.375
+        },
+        "candidate": {
+          "grep": 98.5,
+          "ast": 133.5,
+          "delta": 35
+        }
+      }
+    },
+    {
+      "referenceFirst": false,
+      "reference": 1895.100959000003,
+      "candidate": 3526.386666999999,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 98.625,
+          "ast": 134,
+          "delta": 35.375
+        },
+        "candidate": {
+          "grep": 98.625,
+          "ast": 134.25,
+          "delta": 35.625
+        }
+      }
+    },
+    {
+      "referenceFirst": true,
+      "reference": 1907.8184159999946,
+      "candidate": 3517.4968329999974,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99.875,
+          "ast": 134.75,
+          "delta": 34.875
+        },
+        "candidate": {
+          "grep": 98.5,
+          "ast": 133.625,
+          "delta": 35.125
+        }
+      }
+    },
+    {
+      "referenceFirst": false,
+      "reference": 1895.5891660000052,
+      "candidate": 3539.042999999998,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 99,
+          "ast": 133.75,
+          "delta": 34.75
+        },
+        "candidate": {
+          "grep": 98.625,
+          "ast": 133.5,
+          "delta": 34.875
+        }
+      }
+    },
+    {
+      "referenceFirst": true,
+      "reference": 1902.461292,
+      "candidate": 3531.0554579999953,
+      "agentLatencyMs": {
+        "reference": {
+          "grep": 100.125,
+          "ast": 133.625,
+          "delta": 33.5
+        },
+        "candidate": {
+          "grep": 99.5,
+          "ast": 133.25,
+          "delta": 33.75
+        }
+      }
+    }
+  ]
+}

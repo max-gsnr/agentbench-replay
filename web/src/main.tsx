@@ -432,7 +432,7 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
   const value = (n: number, unit = '') => signed(n, Math.abs(n).toLocaleString('en-US') + unit);
   return <tr>
     <th scope="row"><button className="task-link" onClick={() => open(item.taskId)}><strong>{item.title}</strong><code>{item.taskId}</code></button></th>
-    <td><OutcomeBadge outcome={item.outcome} /></td>
+    <td><OutcomeBadge outcome={item.outcome} />{item.mixedScoring && <small className="scoring-note">Scored by different tests</small>}</td>
     <td>{item.comparison}{item.comparison === 'unverified' && item.firstDivergence !== null ? ' (differences found)' : ''}</td>
     <td className="mono">{value(item.delta.tokens)}</td>
     <td className="mono">{value(item.delta.latencyMs, ' ms')}</td>
@@ -463,7 +463,11 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
       <span>{turn ? <><b>+{turn.tokens.toLocaleString('en-US')} tok</b> ({totalTokens} total)</> : <>{totalTokens} tok total</>}</span>
       <span>{turn ? <><b>+{turn.latencyMs} ms</b> ({totalLatency} ms total)</> : <>{totalLatency} ms total</>}</span>
       <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
+      <span title="Run once after the agent finishes. The agent never sees them.">Hidden tests: <b className={trace?.hidden ? trace.hidden.passed ? 'positive' : 'negative' : ''}>{trace?.hidden ? trace.hidden.passed ? 'Passed' : 'Failed' : 'Not recorded'}</b></span>
     </div>
+    {trace?.hidden && <details className="hidden-tests"><summary>Hidden test output</summary>
+      {!!trace.hidden.unverified.length && <p>Unverified: {trace.hidden.unverified.join('; ')}</p>}
+      <pre>{trace.hidden.output || '(no output)'}</pre></details>}
     {!turn ? <p className="missing-turn">{trace && (!recorded || step <= recorded.length)
       ? 'Unverified: missing or invalid recorded turn.' : 'This run has no turn at this step.'}</p> : <div className="turn-detail">
       <section><h4>Retrieved context</h4>{context.length ? <div className="context">
