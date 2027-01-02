@@ -1100,4 +1100,4 @@ Coverage of the chosen method dips to 91% when most attempts pass, so it is labe
 
 **Still open.** The levels are set by design, not measured. Calibration with the local model was stopped after three tasks because of the JSON problem, and the second attempt failed because the computer was asleep. Twenty tasks show large gaps only. The tasks are public in this repository, so a model trained on them would score too well.
 
-**Tests.** All 104 tests passed on Node 24.16.0, but not in one run. The computer slept during the full run and three tests timed out. They passed when rerun while it was awake. The suite has not been run on Node 22.12.0 for this round. No paired timing was done, because the eight suite tasks and their harness did not change.
+**Tests.** Each of the 104 tests passed on Node 24.16.0 and 22.12.0, but neither version has had a clean full run. The computer kept going to sleep, and every full run had tests that timed out (four on Node 22.12.0). Each one passed when rerun while it was awake. No paired timing was done, because the eight suite tasks and their harness did not change.
