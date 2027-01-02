@@ -20,6 +20,12 @@ export function decodeAction(input: unknown, usage?: number): AgentAction {
   return { tool, thought: thought.slice(0, 1000), args, usage };
 }
 
+// Keep the original agent-visible history stable. Replay evidence can include
+// duplicate diagnostics and bytes beyond the tool's visible output limit.
+function providerTurn({ step, thought, context, tool, output, exitCode, diff, tokens, cost, latencyMs, testStatus }: TraceTurn) {
+  return { step, thought, context, tool, output, exitCode, diff, tokens, cost, latencyMs, testStatus };
+}
+
 export function openAIProvider() {
   const key = process.env.OPENAI_API_KEY;
   if (!key) throw new Error('Set OPENAI_API_KEY to use openai-compatible');
@@ -38,7 +44,7 @@ export function openAIProvider() {
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: 'Repair the coding fixture. Reply with JSON {thought,tool,args}. thought is a short action summary, not private reasoning. Tools: list_files {}; read_file {file}; grep_search {query}; ast_chunk_search {query}; lsp_diagnostics {}; apply_edit {file:"main.mjs",match,replacement} (match exactly one literal); run_tests {}; finish {}. Args must be strings. Tests are read-only. Run tests after edits.' },
-          { role: 'user', content: JSON.stringify({ task: { title: task.title, description: task.description }, turns }) },
+          { role: 'user', content: JSON.stringify({ task: { title: task.title, description: task.description }, turns: turns.map(providerTurn) }) },
         ],
       }),
     });

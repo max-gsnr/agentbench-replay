@@ -9,12 +9,8 @@ flowchart LR
   API -->|scripted rerun| Eval
   Tasks[Fixture suite] --> Eval
   Eval -->|one per task| WS[Workspace]
-  WS --> VM[Fixture VM]
-  WS --> Worker[Node worker]
   WS --> Native[Node subprocess]
-  VM --> Reports[Test reporter]
-  Worker --> Reports
-  Native --> Reports
+  Native --> Reports[Test reporter]
   Reports -->|test evidence| Trace[EvalRun]
   WS -->|retrieval and patches| Trace
   Trace --> Store[(JSON recordings)]
@@ -27,10 +23,10 @@ flowchart LR
 
 ## From a task to a replay
 
-1. **Choose the work.** [The CLI](../src/cli/index.ts) and [the HTTP server](../src/server/index.ts) share [runEval](../src/harness/runner.ts). Scripted runs schedule up to four tasks concurrently and preserve selection order. The optional [live provider](../src/harness/providers.ts) runs serially with explicit CLI authorization. The web trigger accepts scripted configurations only.
+1. **Choose the work.** [The CLI](../src/cli/index.ts) and [the HTTP server](../src/server/index.ts) share [runEval](../src/harness/runner.ts). Tasks run one at a time in selection order, so they do not compete for the machine while their latency is recorded. The optional [live provider](../src/harness/providers.ts) requires explicit CLI authorization. The web trigger accepts scripted configurations only.
 2. **Apply a candidate repair.** [The suite](../src/tasks/suite.ts) packages starter code, tests and predetermined edits. The grep policy reads the implementation. The AST policy reads the tests and checks syntax. The policies can receive different patches, so their score gap alone cannot establish the effect of retrieval strategy.
 3. **Record each tool call.** A fresh [Workspace](../src/harness/tools.ts) writes temporary fixture files. Only `main.mjs` accepts edits, and each literal match must be unique. The runner records tool arguments, retrieved context, output, patches, usage and timing. A successful edit invalidates an earlier pass. The runner closes the workspace in a finally block.
-4. **Run the fixture tests.** Audited scripted edits run in a fresh [VM](../src/harness/fixture-vm.ts). Set `AGENTBENCH_FIXTURE_WORKERS=1` to run JSON Patch and the import resolver in [single-use workers](../src/harness/test-worker.ts) for comparison. Other inputs, including model edits, use a Node subprocess. The [reporter](../src/harness/test-reporter.ts) produces readable TAP, retained results, canonical records and uncertainty reasons. Use `AGENTBENCH_SUBPROCESS_TESTS=1` for the native reference path.
+4. **Run the fixture tests.** Every policy and task uses the same path: check that the fixture tests are unchanged, then start a fresh Node subprocess with restricted file reads and a timeout. Nothing in the harness recognizes a particular fixture. The [reporter](../src/harness/test-reporter.ts) produces readable TAP, retained results, canonical records and uncertainty reasons.
 5. **Save and compare.** The [schema](../src/types.ts) nests turns inside task traces inside a run. [RunStore](../src/harness/store.ts) caches immutable recordings and summaries. [diffRuns](../src/harness/diff.ts) compares only shared task IDs in left-side order and pairs turns by array position. Metrics use B minus A. Timing, cost, token counts and action summaries do not decide tool equality.
 6. **Inspect the evidence.** [App](../web/src/main.tsx) fetches a diff and both recordings. Overview groups pass outcomes. Inspector shows each side's evidence at the same one-based turn. [URL helpers](../web/src/replay-location.ts) preserve the selected pair, task, view and turn. A rerun creates a new recording using the selected scripted configuration and task IDs.
 
@@ -55,7 +51,7 @@ After `npm ci`, run these commands from the repository root.
 | Export all nodes and edges | `npm run -s map -- --json > /tmp/agentbench-map.json` |
 | Detect dangling references and ambiguous test prefixes | `npm run -s map -- --check` |
 
-An exact ID opens a neighborhood. Use `path#name` for an ambiguous symbol. Other queries match names, summaries and test titles. Arrows point from the subject to the object. For example, an incoming `importsName` on `runEval` identifies a module importing that function. Paths show the shortest directed chain of concept relationships. They can span alternative execution modes and do not predict runtime control flow.
+An exact ID opens a neighborhood. Use `path#name` for an ambiguous symbol. Other queries match names, summaries and test titles. Arrows point from the subject to the object. For example, an incoming `importsName` on `runEval` identifies a module importing that function. Paths show the shortest directed chain of concept relationships. They do not predict runtime control flow.
 
 ### Maintaining the graph
 

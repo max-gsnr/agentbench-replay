@@ -3,9 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readFile as readCallback, writeFile as writeCallback } from 'node:fs';
-import { promisify } from 'node:util';
-import { mkdtemp, mkdir, open, realpath, rm, rmdir, symlink, unlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,66 +11,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
-import { compileFixture, runFixture } from './fixture-vm.js';
-import { scriptedEdit, suite } from '../tasks/suite.js';
-import { TestWorker } from './test-worker.js';
 import { childReporter, type ReportRecord } from './test-reporter.js';
 
-const readFile = promisify(readCallback);
-const writeFile = promisify(writeCallback);
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
-// Only explicitly audited scripted fixtures may use a VM.
-const syncFixtures = new Set([
-  'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sql-builder-escape',
-  'json-patch-rfc6902', 'ast-import-resolver',
-]);
-const asyncFixtures = new Set(['sliding-window-limiter', 'async-dag-scheduler']);
-
-function usesFixtureVM(task: EvalTask) {
-  if (task.id === 'json-patch-rfc6902' || task.id === 'ast-import-resolver') {
-    if (process.env.AGENTBENCH_FIXTURE_WORKERS === '1' || process.env.AGENTBENCH_COLD_TEST_WORKERS === '1') return false;
-    if (task.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1') return false;
-  }
-  return syncFixtures.has(task.id) || asyncFixtures.has(task.id);
-}
-
-export function prestartsTestWorker(task: EvalTask) {
-  return suite.includes(task) && !usesFixtureVM(task) &&
-    process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1' && process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1';
-}
-const resolverSource = /^import ts from 'typescript';\n/;
-const resolverParse = /const tree = ts\.createSourceFile\(from, source, ts\.ScriptTarget\.Latest, true\);\n  return tree\.statements\.filter\(node => ts\.isImportDeclaration\(node\) && ts\.isStringLiteral\(node\.moduleSpecifier\)\)\n    \.map\(node => resolveImport\(from, node\.moduleSpecifier\.text, files\)\);/;
-
-function prepareResolver(source: string) {
-  if (!resolverSource.test(source) || !resolverParse.test(source)) return;
-  return source.replace(resolverSource, '').replace(resolverParse,
-    'return globalThis.fixtureImportSpecifiers(from, source).map(specifier => resolveImport(from, specifier, files));');
-}
-
-function parseImportSpecifiers(file: string, source: string): string[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  return tree.statements.flatMap(node =>
-    ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) ? [node.moduleSpecifier.text] : []);
-}
-
-const starterTrees = new WeakMap<EvalTask, Map<string, ts.SourceFile>>();
-
-function searchTree(file: string, source: string, task?: EvalTask) {
-  if (!task || source !== task.files[file]) return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  let trees = starterTrees.get(task);
-  if (!trees) {
-    trees = new Map();
-    starterTrees.set(task, trees);
-  }
-  const existing = trees.get(file);
-  if (existing?.text === source) return existing;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  trees.set(file, tree);
-  return tree;
-}
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus' | 'testOutput' |
   'unverifiedReasons' | 'outputSegments'> & { context?: TraceTurn['context'] };
@@ -163,7 +107,7 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
-function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> {
+function nativeTests(cwd: string): Promise<Result> {
   return new Promise(resolve => {
     const child = spawn(process.execPath, [
       '--disable-warning=ExperimentalWarning', permissionFlag,
@@ -193,7 +137,7 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
-      const stderrSegments = normalizeDagStderr ? workspaceSegments(b.prefix, cwd) : undefined;
+      const stderrSegments = workspaceSegments(b.prefix, cwd);
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
         c.prefix.trimEnd(), a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
         [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
@@ -231,6 +175,7 @@ async function nativeSyntaxCheck(cwd: string): Promise<Result> {
     const outputSegments = workspaceSegments(prefix, cwd) ?? (prefix || code !== 0 ? [prefix] : undefined);
     const unverifiedReasons = [
       ...(digest ? ['syntax-check output truncated'] : []),
+      ...(code && !timedOut && !prefix ? ['syntax check failed without diagnostics'] : []),
       ...(invalidBytes ? ['syntax-check output contains undecodable bytes'] : []),
       ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
     ];
@@ -248,12 +193,10 @@ async function nativeSyntaxCheck(cwd: string): Promise<Result> {
 }
 
 export class Workspace {
-  private worker?: TestWorker;
-  private dependency?: Promise<void>;
+  private constructor(private readonly cwd: string, private readonly paths: string[],
+    private readonly tests: string | undefined) {}
 
-  private constructor(private readonly cwd: string, private readonly paths: string[], private readonly scripted?: EvalTask) {}
-
-  static async create(task: EvalTask, scripted = false) {
+  static async create(task: EvalTask) {
     const cwd = await mkdtemp(join(tmpdir(), 'agentbench-'));
     const paths = Object.keys(task.files);
     try {
@@ -261,10 +204,9 @@ export class Workspace {
         if (!/^[\w.-]+\.mjs$/.test(file)) throw new Error('Invalid fixture file: ' + file);
         await writeFile(join(cwd, file), task.files[file]);
       }
-      const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
-      if (!workspace.scripted) await workspace.linkTypeScript();
-      if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker(true);
-      return workspace;
+      await mkdir(join(cwd, 'node_modules'));
+      await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
+      return new Workspace(cwd, paths, task.files['main.test.mjs']);
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
       throw error;
@@ -272,46 +214,7 @@ export class Workspace {
   }
 
   async close() {
-    try { await this.worker?.close(); }
-    finally { await this.removeFiles(); }
-  }
-
-  private async removeFiles() {
-    // A VM-only workspace usually contains just two known files. Avoid a
-    // recursive directory walk, but handle unexpected leftovers and retries.
-    if (this.scripted && !this.dependency) {
-      await Promise.allSettled(this.paths.map(file => unlink(join(this.cwd, file))));
-      try { await rmdir(this.cwd); return; }
-      catch { /* Fall through to the regular cleanup. */ }
-    }
     await rm(this.cwd, { recursive: true, force: true });
-  }
-
-  // The VM calls the host parser directly. Only native module loading needs
-  // the on-disk package. Share setup if a workspace runs more than one test.
-  private linkTypeScript() {
-    const modules = join(this.cwd, 'node_modules');
-    return this.dependency ??= mkdir(modules).then(() =>
-      symlink(typescriptRoot, join(modules, 'typescript'), 'junction'));
-  }
-
-  private useFastTests() {
-    return !!this.scripted && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1';
-  }
-
-  private trustedSource(source: string) {
-    const task = this.scripted;
-    if (!task) return false;
-    if (source === task.files['main.mjs']) return true;
-    return (['baseline-grep-v1', 'ast-lsp-v2'] as const).some(config => {
-      let expected = task.files['main.mjs'];
-      for (const { match, replacement } of scriptedEdit(task.id, config).edits) {
-        const index = expected.indexOf(match);
-        if (index < 0 || expected.indexOf(match, index + 1) >= 0) return false;
-        expected = expected.slice(0, index) + replacement + expected.slice(index + match.length);
-      }
-      return source === expected;
-    });
   }
 
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
@@ -346,7 +249,7 @@ export class Workspace {
           if (!args.query) throw new Error('Query required');
           const matches: TraceTurn['context'] = [];
           for (const file of this.paths) {
-            const tree = searchTree(file, await read(file), this.scripted);
+            const tree = ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
             const visit = (node: ts.Node) => {
               if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ||
                    ts.isVariableDeclaration(node) || ts.isFunctionExpression(node)) &&
@@ -362,15 +265,8 @@ export class Workspace {
         }
         case 'lsp_diagnostics': {
           const output = 'Node syntax check: no diagnostics in main.mjs';
-          let source: string | undefined;
-          try { source = await read('main.mjs'); }
+          try { await read('main.mjs'); }
           catch { unverifiedReasons.push('could not validate syntax-check source bytes'); }
-          if (source !== undefined && this.useFastTests() && this.trustedSource(source)) {
-            try {
-              compileFixture(source, 'main.mjs');
-              return ok(output);
-            } catch { /* Let the native ESM parser report errors. */ }
-          }
           const result = await nativeSyntaxCheck(await realpath(this.cwd));
           return { ...result, output: result.exitCode === 0 && !result.output ? output : result.output };
         }
@@ -388,65 +284,14 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
-          let starterDag = false;
-          if (this.scripted) {
-            const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
-            const audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
-            starterDag = audited && this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
-            if (audited && this.useFastTests()) {
-              const resolver = this.scripted.id === 'ast-import-resolver';
-              const prepared = resolver && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1'
-                ? prepareResolver(source) : undefined;
-              if (usesFixtureVM(this.scripted) && !starterDag && (!resolver || prepared)) {
-                try {
-                  const adapter = resolver ? parseImportSpecifiers :
-                    this.scripted.id === 'json-patch-rfc6902' ? 'json-patch' : undefined;
-                  const result = await runFixture(prepared ?? source, tests, {
-                    adapter, synchronous: syncFixtures.has(this.scripted.id),
-                  });
-                  const records = reportRecords(), report = capture();
-                  for (const value of result.records) records.write(value);
-                  report.write(result.output);
-                  const c = report.close();
-                  return testResult(result.exitCode, result.exitCode === 0, c.prefix, '', '', c.digest ? '::' + c.digest : '',
-                    undefined, undefined, records, true);
-                }
-                catch { /* Unsupported fixture: use the native test runner. */ }
-              } else if (!starterDag) {
-                await this.linkTypeScript();
-                let testDir = this.cwd;
-                let parser: typeof parseImportSpecifiers | undefined;
-                if (prepared) {
-                  testDir = await mkdtemp(join(this.cwd, 'prepared-'));
-                  await Promise.all([
-                    writeFile(join(testDir, 'main.mjs'), prepared),
-                    writeFile(join(testDir, 'main.test.mjs'), tests),
-                  ]);
-                  parser = parseImportSpecifiers;
-                }
-                const worker = this.worker ?? new TestWorker(true);
-                this.worker = undefined;
-                const stdout = captureStream(), stderr = captureStream(), report = capture();
-                const records = reportRecords();
-                let passed = false, complete = false;
-                let code: number;
-                try {
-                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write,
-                    text => stderr.write(Buffer.from(text)), parser, value => { passed = value; complete = true; },
-                    { stdout: stdout.write, stderr: stderr.write }, records.write);
-                } finally {
-                  if (parser) await rm(testDir, { recursive: true, force: true });
-                }
-                const a = stdout.close(), b = stderr.close(), c = report.close();
-                return testResult(code, code === 0 && passed, c.prefix.trimEnd(), a.prefix, b.prefix,
-                  [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-                  a.invalidBytes, b.invalidBytes, records, complete);
-              }
-            }
+          // Apply the same preflight to every policy. Run only the staged files.
+          const tests = await readFile(join(this.cwd, 'main.test.mjs'));
+          if (this.tests === undefined || !tests.equals(Buffer.from(this.tests))) {
+            throw new Error('Fixture test bytes changed');
           }
-          await this.linkTypeScript();
+          if (this.paths.includes('main.mjs')) await read('main.mjs');
           // Node resolves imported modules through symlinks before enforcing read permissions.
-          return await nativeTests(await realpath(this.cwd), starterDag);
+          return await nativeTests(await realpath(this.cwd));
         }
       }
     };

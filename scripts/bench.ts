@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { availableParallelism } from 'node:os';
-import { readFile } from 'node:fs/promises';
 import { createTwoFilesPatch } from 'diff';
 import { diffRuns } from '../src/harness/diff.js';
-import { runEval, runScriptedPair } from '../src/harness/runner.js';
+import { runEval } from '../src/harness/runner.js';
 import { RunStore } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { createApp } from '../src/server/index.js';
 import { scriptedEdit, suite } from '../src/tasks/suite.js';
-import { compileFixture } from '../src/harness/fixture-vm.js';
 import type { EvalRun } from '../src/types.js';
-import { profileAstWorker } from './bench-ast-worker.js';
 
 const store = new RunStore('runs');
 const a = 'baseline-grep-v1';
@@ -22,8 +19,6 @@ assert.ok(left && right && left.tasks.length === 8 && right.tasks.length === 8);
 const results: Record<string, { medianMs: number; samplesMs: number[] }> = {};
 const evalWork: Record<string, number[]> = {};
 const evalCalls: Record<string, number[]> = {};
-const baseline = JSON.parse(await readFile(new URL('./bench-baseline.json', import.meta.url), 'utf8')) as Record<string, number>;
-const iteration1 = JSON.parse(await readFile(new URL('./bench-iteration1.json', import.meta.url), 'utf8')) as Record<string, number>;
 
 function median(values: number[]) {
   return values.slice().sort((x, y) => x - y)[Math.floor(values.length / 2)];
@@ -74,11 +69,6 @@ try {
     assert.equal(astRun.tasks.filter(task => task.passed).length, 7);
     recordWork([baselineRun, astRun]);
   });
-  await measure('eval concurrent scripted pair', 5, 1, async () => {
-    const [baselineRun, astRun] = await runScriptedPair();
-    assert.equal(baselineRun.tasks.filter(task => task.passed).length, 5);
-    assert.equal(astRun.tasks.filter(task => task.passed).length, 7);
-  });
   await measure('diffRuns', 11, 500, () => diffRuns(left, right));
   await measure('store list', 11, 20, () => store.list());
   await measure('store get', 11, 20, () => store.get(a));
@@ -95,37 +85,24 @@ try {
   const before = fixture.files['main.mjs'];
   const after = edits.reduce((source, edit) => source.replace(edit.match, () => edit.replacement), before);
   const query = scriptedEdit(fixture.id, b).query;
-  const workspace = await Workspace.create(fixture, true);
+  const workspace = await Workspace.create(fixture);
   try {
     await measure('isolated AST lookup', 11, 20, async () => {
       assert.equal((await workspace.run('ast_chunk_search', { query })).exitCode, 0);
     });
-    await measure('scripted starter syntax check', 11, 1, async () => {
+    await measure('starter syntax check', 11, 1, async () => {
       assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
     });
-    await measure('scripted starter fixture test', 11, 1, async () => {
+    await measure('starter fixture test', 11, 1, async () => {
       assert.equal((await workspace.run('run_tests', {})).testStatus, 'failed');
     });
     for (const edit of edits) assert.equal((await workspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
-    await measure('scripted syntax check', 11, 20, async () => {
+    await measure('repaired syntax check', 11, 1, async () => {
       assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
     });
-    await measure('scripted fixture test', 11, 20, async () => {
+    await measure('repaired fixture test', 11, 1, async () => {
       assert.equal((await workspace.run('run_tests', {})).testStatus, 'passed');
     });
-    const subprocess = process.env.AGENTBENCH_SUBPROCESS_TESTS;
-    try {
-      process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
-      await measure('scripted syntax check (native reference)', 11, 1, async () => {
-        assert.equal((await workspace.run('lsp_diagnostics', {})).exitCode, 0);
-      });
-      await measure('scripted fixture test (native reference)', 11, 1, async () => {
-        assert.equal((await workspace.run('run_tests', {})).testStatus, 'passed');
-      });
-    } finally {
-      if (subprocess === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
-      else process.env.AGENTBENCH_SUBPROCESS_TESTS = subprocess;
-    }
   } finally {
     await workspace.close();
   }
@@ -134,7 +111,7 @@ try {
     await workspace.close();
   });
   const hostFixture = suite.find(task => task.id === 'ast-import-resolver')!;
-  const hostWorkspace = await Workspace.create(hostFixture, true);
+  const hostWorkspace = await Workspace.create(hostFixture);
   try {
     for (const edit of scriptedEdit(hostFixture.id, b).edits) {
       assert.equal((await hostWorkspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
@@ -142,20 +119,9 @@ try {
     await measure('AST resolver fixture test', 11, 1, async () => {
       assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
     });
-    const previous = process.env.AGENTBENCH_SUBPROCESS_TESTS;
-    try {
-      process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
-      await measure('AST resolver fixture test (native reference)', 11, 1, async () => {
-        assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
-      });
-    } finally {
-      if (previous === undefined) delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
-      else process.env.AGENTBENCH_SUBPROCESS_TESTS = previous;
-    }
   } finally {
     await hostWorkspace.close();
   }
-  await measure('fixture translation + V8 compilation', 11, 100, () => compileFixture(after, 'main.mjs'));
   await measure('patch generation', 11, 100, () => createTwoFilesPatch('a/main.mjs', 'b/main.mjs', before, after, '', ''));
   await measure('HTTP empty favicon round trip', 11, 20, async () => {
     const response = await fetch('http://127.0.0.1:' + address.port + '/favicon.ico');
@@ -165,17 +131,9 @@ try {
   console.log(JSON.stringify({
     node: process.version,
     parallelism: availableParallelism(),
-    subprocessOnly: process.env.AGENTBENCH_SUBPROCESS_TESTS === '1',
-    fixtureWorkers: process.env.AGENTBENCH_FIXTURE_WORKERS === '1',
-    coldTestWorkers: process.env.AGENTBENCH_COLD_TEST_WORKERS === '1',
-    workerLoadsTypeScript: process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1',
-    results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
-      ...timings, ...(baseline[name] ? { baselineMedianMs: baseline[name], speedup: baseline[name] / timings.medianMs } : {}),
-      ...(iteration1[name] ? { iteration1MedianMs: iteration1[name], speedupVsIteration1: iteration1[name] / timings.medianMs } : {}),
-    }])),
+    results,
     medianSummedToolMs: Object.fromEntries(Object.entries(evalWork).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
     medianToolCalls: Object.fromEntries(Object.entries(evalCalls).map(([tool, [_, ...samples]]) => [tool, median(samples)])),
-    astWorkerProfile: await profileAstWorker(),
   }, null, 2));
 } finally {
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

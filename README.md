@@ -39,18 +39,18 @@ Live model runs send fixture context, outputs, and proposed changes to the confi
 
 ## Performance check
 
-Run `npm run bench` after installing dependencies. It times both scripted suites sequentially and as an independent concurrent pair, exercises the store and a temporary loopback HTTP server, and prints per-sample timings, medians, and ratios against the recorded historical baseline where applicable. No API key or prebuilt web app is needed. See [the performance decision log](PERF_DECISION_LOG.md) for the methodology, measured limits, and trade-offs.
+Credible measurements come first. Every agent and task runs through the same native path, one task at a time, and harness speed is secondary. [Round 20](PERF_DECISION_LOG.md#round-20--native-execution-is-the-only-path) explains why earlier fast paths were removed.
 
-Use `npm run bench:paired` for alternating worker versus VM suite measurements with trace checks, or `npm run bench:workers` for instrumented worker phases. Set `AGENTBENCH_FIXTURE_WORKERS=1` to run JSON Patch and the AST resolver in their former single-use workers. Set `AGENTBENCH_SUBPROCESS_TESTS=1` for native fixture execution.
+Run `npm run bench` after installing dependencies. It times both scripted suites, individual tools, the store and a temporary loopback HTTP server, and prints per-sample timings and medians. No API key or prebuilt web app is needed.
 
-The [same-machine benchmark and handoff](PERF_DECISION_LOG.md#round-19--same-machine-verification-and-handoff) includes the raw samples and commands for comparing this checkout with earlier revisions.
+Use `npm run bench:paired -- <checkout>` to compare against another trusted checkout with dependencies installed. It requires identical evidence and reports both elapsed time and the latency recorded for each agent. Reject a harness change that alters the comparison between agents, however fast it is.
 
 ## Architecture
 
 See the [architecture walkthrough and code map](docs/architecture.md) for the execution flow and searchable ontology. After installing dependencies, run `npm run -s map` to list concepts or `npm run -s map -- comparison` to find the relevant source, tests and connected concepts.
 
 - `src/tasks/`: synthetic starter files and unchanged Node test fixtures; the scripted policies carry predetermined candidate patches.
-- `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and fixture tests run in a VM, worker or Node subprocess. Traces are saved as JSON. The comparison engine aligns shared tasks by ID and turns by array position.
+- `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and fixture tests run in a Node subprocess. Traces are saved as JSON. The comparison engine aligns shared tasks by ID and turns by array position.
 - `src/server/` and `web/`: local HTTP API with a React/Vite interface; the server binds to loopback by default.
 - `tests/`: fixture, tool, replay, comparison, and HTTP integration tests. Run `npm test` and `npm run build` locally.
 

@@ -7,7 +7,7 @@ import { inspect, types } from 'node:util';
 type Summary = Extract<TestEvent, { type: 'test:summary' }>['data'];
 export type ReportRecord = { result: string } | { canonical: string } | { unverified: string } | { authored: string };
 
-// The same module is embedded in loader-free workers and permission-limited children.
+// Embed the reporter in the permission-limited Node test process.
 const implementation = String.raw`
 const loadBuiltin = process.getBuiltinModule.bind(process);
 const nativeStack = Object.getOwnPropertyDescriptor(new Error(), 'stack');
@@ -117,7 +117,7 @@ function matchesGeneratedMessage(message, actual, expected, operator, diff, allo
     const proto = Reflect.getPrototypeOf(value);
     const nativeError = types.isNativeError(value);
     if (!unchangedPrototype(proto, allowed)) return false;
-    if (proto === null || allowed.get(proto)?.[2] === 'Object') {
+    if (proto === null || proto === Object.prototype) {
       if (nativeError || types.isArgumentsObject(value) || types.isModuleNamespaceObject(value)) return false;
     } else if (!(allowed.get(proto)?.[2] === 'Array' && Array.isArray(value)) &&
       !(nativeError && prototypes.has(proto) && proto !== Array.prototype)) return false;
@@ -409,8 +409,8 @@ function escapeTap(text) {
     char === '#' ? '\\#' : JSON.stringify(char).slice(1, -1));
 }
 
-async function* renderTests(source, reportSummary, log, workspace, record = () => {}, extraPrototypes) {
-  const allowed = extraPrototypes ? new Map([...prototypes, ...extraPrototypes]) : prototypes;
+async function* renderTests(source, reportSummary, log, workspace, record = () => {}) {
+  const allowed = prototypes;
   yield 'TAP version 13\n';
   let rootDiagnostics = [];
   for await (const event of source) {
@@ -478,7 +478,7 @@ async function* renderTests(source, reportSummary, log, workspace, record = () =
 }
 `;
 
-export const reporterSource = `
+const reporterSource = `
   import { AssertionError } from 'node:assert';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
@@ -486,14 +486,11 @@ export const reporterSource = `
   import { inspect, types } from 'node:util';
 ` + implementation;
 
-type PrototypeTable = ReadonlyMap<object, readonly [object | null, PropertyDescriptorMap, string]>;
-export const { renderTests, capturePrototypes } = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
-  implementation + '\nreturn { renderTests, capturePrototypes };')(tap, types, sep, pathToFileURL, inspect, AssertionError) as {
-  capturePrototypes: (constructors: Function[]) => PrototypeTable;
+export const { renderTests } = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
+  implementation + '\nreturn { renderTests };')(tap, types, sep, pathToFileURL, inspect, AssertionError) as {
   renderTests: (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
   log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string, record?: (value: ReportRecord) => void,
-  extraPrototypes?: PrototypeTable,
   ) => AsyncIterable<string>;
 };
 

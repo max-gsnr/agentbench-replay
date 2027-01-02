@@ -1,12 +1,10 @@
 # AgentBench Replay performance decision log
 
-**Reproduce:** After `npm ci` on Node.js 22.12 or later, run **`npm run bench`** from the repository root. No API key, running app, or prebuilt frontend is needed. The command reports raw samples, median milliseconds per operation, and speedups against the checked-in baseline. It also verifies that the real scripted runs still pass 5/8 and 7/8.
+> **Current policy (Round 20).** Benchmark integrity outranks speed. The VM, worker, source-rewriting and concurrent-scheduling optimizations described in Rounds 1–19 have been removed because they changed what the tool reported about agents. Those sections are kept as a record of the experiment. Their commands, environment variables and speedups do not apply to the current code. The 100× target was exploratory and is retired.
 
-## Goal and result
+**Reproduce:** After `npm ci` on Node.js 22.12 or later, run `npm run bench` for absolute timings, or `npm run bench:paired -- <checkout>` to compare evidence, elapsed time and recorded agent latency with another revision.
 
-Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×** and was not reached. The measured suite workload is two direct harness calls over unchanged scripted edits and fixtures, not CLI startup, saving, UI, HTTP, or live-provider execution. The serial historical baseline and current parallel fast paths perform different execution and isolation work even when results match. These are elapsed-time measurements, not CPU, energy, or memory savings.
-
-**Latest handoff.** [Round 19](#round-19--same-machine-verification-and-handoff) records the fresh-clone results, raw samples and reproducible comparisons. The two suites ran 4.09× faster sequentially than Round 11 and 67.34× faster than the original revision on the same host.
+Latest: [Round 20](#round-20--native-execution-is-the-only-path).
 
 ## Before and after
 
@@ -935,3 +933,36 @@ npm run -s bench
 The clean clone passed all **73 tests** on both Node 22.12.0 and 24.16.0, plus graph validation, typecheck and build. The fresh-clone tests used the default temporary path. Neither bundled recording changed. No live provider was called.
 
 **Next experiment.** Measure how much time fresh context creation, pre-execution prototype snapshots, VM invocation and asynchronous file operations contribute to actual suite wall time. Compare serial and concurrent schedules separately. Keep the native parity tests, fresh per-task state and post-edit reads. Compare against `737d8f7` using the Round 15 recipe and retain the original checkout as the long-term control.
+
+## Round 20 — native execution is the only path
+
+**Question.** If two agents are evaluated with this tool, can differences in the results be attributed to the agents? This round audits all work since the original revision `2e727bc` against that standard.
+
+**Finding.** The fast paths kept scores and traces correct but changed recorded latency enough to reverse a conclusion. [Eleven alternating pairs](docs/performance/round-20-native-vs-fast.json) compare `69f38e4` (fast) with native-only execution on Node 24.16.0, Apple M5:
+
+| Mean recorded latency per task, median of 11 | Grep agent | AST agent | AST minus Grep |
+| --- | ---: | ---: | ---: |
+| Fast paths `69f38e4` | 3.5 ms | 2.4 ms | **−0.75 ms** |
+| Native only | 95.6 ms | 131.6 ms | **+36.3 ms** |
+
+The AST agent makes an extra syntax-check call in every task, which costs a process start. The fast path compiled known sources in-process, so the cost vanished. All evidence except latency is identical in every pair. The original revision also shows the AST agent slower.
+
+**Removed.**
+
+| Change | Why it compromised the benchmark |
+| --- | --- |
+| VM execution of eight named fixtures | Chosen by task ID. New tasks and live models never received it. A substitute for the real runtime |
+| Resolver source rewriting, and host TypeScript parsing | Tested different code from the code the agent wrote |
+| Prestarted and single-use workers | Moved startup cost outside the recorded turn |
+| In-process syntax check for known patches | Skipped the cost of a tool call only for scripted agents |
+| Starter syntax-tree cache shared across runs | The second agent to run could reuse work paid for by the first |
+| Up to four concurrent tasks, and concurrent suites | Tasks competed for CPU while their latency was recorded |
+| Deferred TypeScript link, known-file cleanup | Different setup for scripted and live agents |
+| DAG-only stderr path normalization | Keyed to one fixture. Now applies to every task |
+| Replay-only evidence in live model history | Grew the prompt with duplicate diagnostics the agent would not normally see |
+
+**Kept.** The task suite, scripted patches and bundled recordings are byte-identical to the original. The comparison engine returns the same metrics, outcomes and first divergence as the original on the bundled recordings in both directions and against itself. Recording, response and asset caches validate file metadata or object identity and only affect replay. Complete syntax diagnostics, three-valued comparison and structured test evidence improve integrity.
+
+**Cost.** Two suites take 1847 ms instead of 23 ms. That is the price of starting real processes, and it is accepted.
+
+**Guard.** A test runs every fixture under its own ID and as an unfamiliar task and requires identical evidence. `bench:paired` now reports recorded agent latency as well as elapsed time. The worker profilers and cross-host baseline files were removed with the code they measured.
