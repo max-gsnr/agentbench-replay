@@ -242,14 +242,14 @@ test('fixture adapters keep clone identity and array prototypes local and reject
       assert.equal(Object.getPrototypeOf(copy), Object.prototype);
       assert.equal(Object.getPrototypeOf(copy.a), Array.prototype);
     });
-  `.replace(/^    import/gm, 'import'), 'json-patch');
+  `.replace(/^    import/gm, 'import'), { adapter: 'json-patch' });
   assert.equal(result.exitCode, 0, result.output);
   await assert.rejects(runFixture(source,
     "import test from 'node:test';\ntest('map', () => structuredClone(new Map()));",
-    'json-patch'), /Retry fixture/);
+    { adapter: 'json-patch' }), /Retry fixture/);
   await assert.rejects(runFixture(source,
     "import test from 'node:test';\ntest('parser', () => fixtureImportSpecifiers('x', ''));",
-    () => { throw Error('parser failed'); }), /Retry fixture/);
+    { adapter: () => { throw Error('parser failed'); } }), /Retry fixture/);
 });
 
 test('native checks resolve symlinked temporary roots and clean up diagnostics', {
@@ -332,4 +332,21 @@ test('scripted resolver can fall back to native TypeScript imports repeatedly af
       assert.deepEqual(after.testOutput, before.testOutput);
     }
   } finally { await workspace.close(); }
+});
+
+test('synchronous batches isolate modules, preserve later cases and reject asynchronous results', async () => {
+  const options = { synchronous: true };
+  const source = 'const local = 1;\nexport function read() { return local; }';
+  const tests = `import test from 'node:test';
+import assert from 'node:assert/strict';
+import { read } from './main.mjs';
+const local = 2;
+test('first', () => { assert.equal(read(), local); });
+test('second', () => { assert.equal(globalThis.previous, undefined); globalThis.previous = true; });`;
+  const control = await runFixture(source, tests);
+  assert.match(control.output, /not ok 1 - first[\s\S]*ok 2 - second/);
+  for (let i = 0; i < 2; i++) assert.deepEqual(await runFixture(source, tests, options), control);
+  for (const body of ['async () => {}', '() => Promise.reject(Error("late"))']) {
+    await assert.rejects(runFixture('', "import test from 'node:test';\ntest('async', " + body + ');', options), /Unsupported/);
+  }
 });

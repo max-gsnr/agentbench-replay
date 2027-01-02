@@ -55,9 +55,9 @@
     "links": {"invokes": ["vm", "worker", "native"]}
   },
   "vm": {
-    "summary": "Translate supported imports and exports, execute audited cases in a fresh VM context and emit test events. Unsupported fixtures fall back to native tests.",
-    "code": ["src/harness/fixture-vm.ts#compileFixture", "src/harness/fixture-vm.ts#runFixture", "src/harness/fixture-vm.ts#cloneDocument"],
-    "tests": ["bundled VM runs", "fixture adapters keep", "hostile failure graphs"],
+    "summary": "Execute six synchronous fixtures under a shared per-fixture watchdog, and await each case for the two asynchronous fixtures. Each task gets a fresh VM context. Unsupported fixtures fall back to native tests.",
+    "code": ["src/harness/fixture-vm.ts#compileFixture", "src/harness/fixture-vm.ts#runFixture", "src/harness/fixture-vm.ts#cloneDocument", "src/harness/tools.ts#syncFixtures"],
+    "tests": ["bundled VM runs", "fixture adapters keep", "synchronous batches isolate", "hostile failure graphs"],
     "links": {"uses": ["reporting"], "fallsBackTo": ["native"]}
   },
   "worker": {

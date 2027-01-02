@@ -21,15 +21,18 @@ const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
 // Only explicitly audited scripted fixtures may use a VM.
-const vmFixtures = new Set([
-  'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
-  'sql-builder-escape', 'async-dag-scheduler',
+const syncFixtures = new Set([
+  'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sql-builder-escape',
+  'json-patch-rfc6902', 'ast-import-resolver',
 ]);
+const asyncFixtures = new Set(['sliding-window-limiter', 'async-dag-scheduler']);
+
 function usesFixtureVM(task: EvalTask) {
-  if (vmFixtures.has(task.id)) return true;
-  if (process.env.AGENTBENCH_FIXTURE_WORKERS === '1' || process.env.AGENTBENCH_COLD_TEST_WORKERS === '1') return false;
-  return task.id === 'json-patch-rfc6902' ||
-    task.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1';
+  if (task.id === 'json-patch-rfc6902' || task.id === 'ast-import-resolver') {
+    if (process.env.AGENTBENCH_FIXTURE_WORKERS === '1' || process.env.AGENTBENCH_COLD_TEST_WORKERS === '1') return false;
+    if (task.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1') return false;
+  }
+  return syncFixtures.has(task.id) || asyncFixtures.has(task.id);
 }
 
 export function prestartsTestWorker(task: EvalTask) {
@@ -383,7 +386,9 @@ export class Workspace {
                 try {
                   const adapter = resolver ? parseImportSpecifiers :
                     this.scripted.id === 'json-patch-rfc6902' ? 'json-patch' : undefined;
-                  const result = await runFixture(prepared ?? source, tests, adapter);
+                  const result = await runFixture(prepared ?? source, tests, {
+                    adapter, synchronous: syncFixtures.has(this.scripted.id),
+                  });
                   const records = reportRecords(), report = capture();
                   for (const value of result.records) records.write(value);
                   report.write(result.output);

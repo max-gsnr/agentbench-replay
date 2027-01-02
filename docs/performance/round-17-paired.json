@@ -1,0 +1,279 @@
+{
+  "node": "v24.16.0",
+  "os": "darwin",
+  "cpu": "Apple M5",
+  "reference": "checkout",
+  "parallelism": 10,
+  "warmupPairs": 1,
+  "trials": 25,
+  "sequential": {
+    "medianMs": {
+      "reference": 24.595000000000027,
+      "candidate": 21.53016600000001
+    },
+    "medianPairedSpeedup": 1.0970813709649658,
+    "candidateWins": 23,
+    "samples": [
+      {
+        "referenceFirst": true,
+        "reference": 25.476167000000032,
+        "candidate": 23.43462499999987
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.636708,
+        "candidate": 22.633416000000125
+      },
+      {
+        "referenceFirst": true,
+        "reference": 27.277582999999822,
+        "candidate": 24.870957999999973
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.604458999999906,
+        "candidate": 23.558791000000156
+      },
+      {
+        "referenceFirst": true,
+        "reference": 26.64908300000002,
+        "candidate": 22.409625000000005
+      },
+      {
+        "referenceFirst": false,
+        "reference": 23.934750000000122,
+        "candidate": 21.816750000000184
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.713416999999936,
+        "candidate": 22.025583000000097
+      },
+      {
+        "referenceFirst": false,
+        "reference": 23.413749999999936,
+        "candidate": 21.489791999999852
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.452458000000206,
+        "candidate": 21.75324999999998
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.0451250000001,
+        "candidate": 21.47695900000008
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.13820899999996,
+        "candidate": 29.89241600000014
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.595000000000027,
+        "candidate": 32.29145800000015
+      },
+      {
+        "referenceFirst": true,
+        "reference": 23.650499999999965,
+        "candidate": 21.21870899999999
+      },
+      {
+        "referenceFirst": false,
+        "reference": 23.754916000000094,
+        "candidate": 22.36116600000014
+      },
+      {
+        "referenceFirst": true,
+        "reference": 23.02366600000005,
+        "candidate": 21.53016600000001
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.77470799999992,
+        "candidate": 20.958916000000045
+      },
+      {
+        "referenceFirst": true,
+        "reference": 22.952583000000004,
+        "candidate": 21.269832999999835
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.638332999999875,
+        "candidate": 21.01329099999998
+      },
+      {
+        "referenceFirst": true,
+        "reference": 22.51279199999999,
+        "candidate": 21.000708999999915
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.355708999999933,
+        "candidate": 20.06487500000003
+      },
+      {
+        "referenceFirst": true,
+        "reference": 23.347125000000005,
+        "candidate": 20.822749999999814
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.688916999999947,
+        "candidate": 20.076416000000336
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.079333000000133,
+        "candidate": 20.75191700000005
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.854041000000052,
+        "candidate": 20.778999999999996
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.12862499999983,
+        "candidate": 24.303042000000005
+      }
+    ]
+  },
+  "concurrent": {
+    "medianMs": {
+      "reference": 22.152750000000196,
+      "candidate": 20.431707999999617
+    },
+    "medianPairedSpeedup": 1.0906394115330142,
+    "candidateWins": 22,
+    "samples": [
+      {
+        "referenceFirst": true,
+        "reference": 22.287582999999813,
+        "candidate": 23.045916999999918
+      },
+      {
+        "referenceFirst": false,
+        "reference": 26.512583000000177,
+        "candidate": 23.050416999999925
+      },
+      {
+        "referenceFirst": true,
+        "reference": 36.16641699999991,
+        "candidate": 30.404042000000118
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.759166999999707,
+        "candidate": 23.406124999999975
+      },
+      {
+        "referenceFirst": true,
+        "reference": 22.992625000000317,
+        "candidate": 21.329999999999927
+      },
+      {
+        "referenceFirst": false,
+        "reference": 21.707542000000103,
+        "candidate": 22.67475000000013
+      },
+      {
+        "referenceFirst": true,
+        "reference": 21.475666000000274,
+        "candidate": 20.431707999999617
+      },
+      {
+        "referenceFirst": false,
+        "reference": 21.14166699999987,
+        "candidate": 19.749416999999994
+      },
+      {
+        "referenceFirst": true,
+        "reference": 20.567041000000245,
+        "candidate": 19.659625000000233
+      },
+      {
+        "referenceFirst": false,
+        "reference": 24.33070799999996,
+        "candidate": 20.907624999999825
+      },
+      {
+        "referenceFirst": true,
+        "reference": 21.487583000000086,
+        "candidate": 19.292832999999973
+      },
+      {
+        "referenceFirst": false,
+        "reference": 21.79037500000004,
+        "candidate": 19.567958999999973
+      },
+      {
+        "referenceFirst": true,
+        "reference": 20.820708000000195,
+        "candidate": 19.226208000000042
+      },
+      {
+        "referenceFirst": false,
+        "reference": 21.008582999999817,
+        "candidate": 19.163334000000305
+      },
+      {
+        "referenceFirst": true,
+        "reference": 25.56616699999995,
+        "candidate": 20.635125000000244
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.152750000000196,
+        "candidate": 18.684666000000107
+      },
+      {
+        "referenceFirst": true,
+        "reference": 21.461874999999964,
+        "candidate": 19.67825000000039
+      },
+      {
+        "referenceFirst": false,
+        "reference": 51.7934580000001,
+        "candidate": 19.214750000000095
+      },
+      {
+        "referenceFirst": true,
+        "reference": 21.923583000000235,
+        "candidate": 22.000958999999966
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.02587500000027,
+        "candidate": 20.03800000000001
+      },
+      {
+        "referenceFirst": true,
+        "reference": 23.00841700000001,
+        "candidate": 21.56395799999973
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.329375000000255,
+        "candidate": 19.998458000000028
+      },
+      {
+        "referenceFirst": true,
+        "reference": 21.929749999999785,
+        "candidate": 20.335042000000158
+      },
+      {
+        "referenceFirst": false,
+        "reference": 22.61349999999993,
+        "candidate": 21.1545000000001
+      },
+      {
+        "referenceFirst": true,
+        "reference": 24.52004199999965,
+        "candidate": 20.54858400000012
+      }
+    ]
+  }
+}
