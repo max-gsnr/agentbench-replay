@@ -76,7 +76,8 @@ function consistentGrepOutput(context: TraceTurn['context'], output: string) {
   return offset === output.length;
 }
 
-const toolNames = new Set(['list_files', 'read_file', 'grep_search', 'ast_chunk_search', 'lsp_diagnostics', 'apply_edit', 'run_tests']);
+const toolNames = new Set(['list_files', 'read_file', 'grep_search', 'ast_chunk_search', 'lsp_diagnostics', 'apply_edit', 'run_tests',
+  'move_files', 'submit', 'invalid_reply']);
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

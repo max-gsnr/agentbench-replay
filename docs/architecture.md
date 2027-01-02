@@ -32,6 +32,12 @@ flowchart LR
 6. **Save and compare.** The [schema](../src/types.ts) nests turns inside task traces inside a run. [RunStore](../src/harness/store.ts) caches immutable recordings and summaries. [diffRuns](../src/harness/diff.ts) compares only shared task IDs in left-side order and pairs turns by array position. [Attempts](../src/harness/attempts.ts) at a task share its ID and are averaged before tasks are. Trace fields compare the first attempt on each side. Metrics use B minus A. Timing, cost, token counts and action summaries do not decide tool equality.
 7. **Inspect the evidence.** [App](../web/src/main.tsx) fetches a diff and both recordings. Overview groups pass outcomes. Inspector shows each side's evidence at the same one-based turn. [URL helpers](../web/src/replay-location.ts) preserve the selected pair, task, view and turn. A rerun creates a new recording using the selected scripted configuration and task IDs.
 
+### Benchmarks for local models
+
+`bench` uses a separate path from `run`. [Generators](../src/bench/generate.ts) build challenges from a seed, or [your own file](../src/bench/custom.ts) supplies them. [runBenchmark](../src/bench/run.ts) sends each one to a [model server](../src/bench/model.ts), carries out its tool requests on an [in-memory folder](../src/bench/folder.ts) or a coding `Workspace`, and [grades](../src/bench/grade.ts) the result. The answer is never part of a request. The output is an ordinary `EvalRun`, so the replay works unchanged.
+
+A benchmark key hashes the challenges, instructions and grading. [rankRuns](../src/harness/ranking.ts) ranks any number of runs that share a key and rejects others. See the [benchmark guide](benchmarks.md).
+
 ### Reading repeated attempts
 
 - **Pass@1** is the average pass rate over tasks. Repeats estimate it better. They do not turn it into "passed at least once".

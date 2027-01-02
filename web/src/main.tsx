@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { EvalRun, Interval, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
 import { groupAttempts, summarizeRun } from '../../src/harness/attempts';
 import { diffRuns, recordedTurns, turnUnverifiedReasons, validContextItem, validTurn } from '../../src/harness/diff';
+import type { Ranking } from '../../src/harness/ranking';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
@@ -30,10 +31,12 @@ const metricCards: { key: keyof Metrics; label: string; icon: string; format: (n
 const toolLabels: Record<string, string> = {
   list_files: 'List files', read_file: 'Read file', grep_search: 'Grep search', ast_chunk_search: 'AST search',
   lsp_diagnostics: 'Syntax diagnostics', apply_edit: 'Apply edit', run_tests: 'Run tests',
+  move_files: 'Move files', submit: 'Submit', invalid_reply: 'Invalid reply',
 };
 const toolShort: Record<string, string> = {
   list_files: 'List', read_file: 'Read', grep_search: 'Grep', ast_chunk_search: 'AST',
   lsp_diagnostics: 'Check', apply_edit: 'Edit', run_tests: 'Test',
+  move_files: 'Move', submit: 'Submit', invalid_reply: 'Invalid',
 };
 const turnLegend = [
   { state: 'tool', label: 'Tool' }, { state: 'edit', label: 'Edit' },
@@ -51,6 +54,9 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json();
 }
 
+type View = 'suite' | 'trace' | 'ranking';
+const viewOf = (view: ReplayLocation['view']): View => view === 'diff' ? 'trace' : view === 'ranking' ? 'ranking' : 'suite';
+
 function App() {
   const [initial] = useState(() => readReplayLocation(window.location.search));
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -60,7 +66,8 @@ function App() {
   const [refresh, setRefresh] = useState(0);
   const [refreshing, setRefreshing] = useState(true);
   const [refreshError, setRefreshError] = useState('');
-  const [view, setView] = useState<'suite' | 'trace'>(initial.view === 'diff' ? 'trace' : 'suite');
+  const [view, setView] = useState<View>(viewOf(initial.view));
+  const [benchmarkKey, setBenchmark] = useState(initial.benchmark ?? '');
   const [comparison, setComparison] = useState<{ diff: RunDiff; left: EvalRun; right: EvalRun }>();
   const [filter, setFilter] = useState<Outcome | 'all'>('all');
   const [taskId, setTaskId] = useState(initial.task);
@@ -162,7 +169,13 @@ function App() {
   const linkedTask = diff ? task?.taskId ?? '' : taskId;
   const linkedTurn = diff ? step : stepIndex;
   const linkedA = diff ? attemptA : attempts.A, linkedB = diff ? attemptB : attempts.B;
-  const replayView = view === 'trace' ? 'diff' : 'overview';
+  const replayView = view === 'trace' ? 'diff' : view === 'ranking' ? 'ranking' : 'overview';
+  const benchmarks = useMemo(() => {
+    const groups = new Map<string, { name: string; runs: number }>();
+    for (const { benchmark } of runs) if (benchmark) groups.set(benchmark.key, { name: benchmark.name, runs: (groups.get(benchmark.key)?.runs ?? 0) + 1 });
+    return groups;
+  }, [runs]);
+  const benchmark = !loaded || benchmarks.has(benchmarkKey) ? benchmarkKey : [...benchmarks.keys()][0] ?? '';
 
   useLayoutEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -180,7 +193,7 @@ function App() {
   }, [view, linkedTask, step, max]);
 
   const restoreLocation = useCallback((location: ReplayLocation) => {
-    const nextView = location.view === 'diff' ? 'trace' : 'suite';
+    const nextView = viewOf(location.view);
     if (nextView !== view) {
       viewVersion.current++;
       setNotice('');
@@ -190,6 +203,7 @@ function App() {
     setB(location.runB);
     setView(nextView);
     setTaskId(location.task);
+    if (location.benchmark) setBenchmark(location.benchmark);
     setStep(location.turn);
     setAttempts({ A: location.attemptA ?? 1, B: location.attemptB ?? 1 });
     setPlaying(false);
@@ -204,9 +218,9 @@ function App() {
   useEffect(() => {
     const { pathname, search, hash } = window.location;
     const next = replaySearch(search, { runA: a, runB: b, view: replayView,
-      task: linkedTask, turn: linkedTurn, attemptA: linkedA, attemptB: linkedB });
+      task: linkedTask, turn: linkedTurn, attemptA: linkedA, attemptB: linkedB, benchmark: view === 'ranking' ? benchmark : '' });
     if (next !== search) window.history.replaceState(window.history.state, '', pathname + next + hash);
-  }, [a, b, replayView, linkedTask, linkedTurn, linkedA, linkedB]);
+  }, [a, b, replayView, linkedTask, linkedTurn, linkedA, linkedB, view, benchmark]);
 
   useEffect(() => {
     if (max) setStep(current => Math.min(current, max));
@@ -246,7 +260,13 @@ function App() {
     window.history.pushState(null, '', pathname + next + hash);
     restoreLocation(location);
   };
-  const switchView = (next: typeof view) => navigate(next === 'trace' ? 'diff' : 'overview', linkedTask, linkedTurn, linkedA, linkedB);
+  const switchView = (next: typeof view) => navigate(next === 'trace' ? 'diff' : next === 'ranking' ? 'ranking' : 'overview', linkedTask, linkedTurn, linkedA, linkedB);
+  const compareRuns = (first: string, second: string) => {
+    const location = { runA: first, runB: second, view: 'overview' as const, task: '', turn: 1 };
+    const { pathname, search, hash } = window.location;
+    window.history.pushState(null, '', pathname + replaySearch(search, location) + hash);
+    restoreLocation(location);
+  };
   const openTask = (id: string) => navigate('diff', id, 1);
 
   async function rerun() {
@@ -331,8 +351,10 @@ function App() {
         <nav className="tabs" aria-label="Replay views">
           <button aria-current={view === 'suite' ? 'page' : undefined} onClick={() => switchView('suite')}><span aria-hidden="true">▦</span> Suite Overview</button>
           <button aria-current={view === 'trace' ? 'page' : undefined} onClick={() => switchView('trace')}><span aria-hidden="true">⌁</span> Time-Travel Diff</button>
+          <button aria-current={view === 'ranking' ? 'page' : undefined} onClick={() => switchView('ranking')}><span aria-hidden="true">≣</span> Leaderboard</button>
         </nav>
-        {loadError ? <Banner error retry={() => setRetryComparison(value => value + 1)}>{'Could not load comparison: ' + loadError}</Banner>
+        {view === 'ranking' ? <Leaderboard benchmarks={benchmarks} selected={benchmark} choose={setBenchmark} compare={compareRuns} revision={runs} loaded={loaded} />
+          : loadError ? <Banner error retry={() => setRetryComparison(value => value + 1)}>{'Could not load comparison: ' + loadError}</Banner>
           : !loaded || (selectedA && selectedB && !diff) ? <p className="empty" role="status">Loading comparison…</p>
           : refreshError && !diff ? null
           : !diff ? <p className="empty">No recordings yet. Run the local suite to start a trace.</p>
@@ -340,7 +362,8 @@ function App() {
           : !task ? <p className="empty">These runs have no shared tasks to replay.</p>
           : <>
             <div className="section-head trace-head">
-              <div><div className="eyebrow">TASK TRACE</div><h2>{task.title}</h2><code>{task.taskId}</code></div>
+              <div><div className="eyebrow">TASK TRACE</div><h2>{task.title}</h2><code>{task.taskId}</code>
+                {left?.challenge && <details className="challenge"><summary>Challenge · {left.challenge.type} · {left.challenge.difficulty}</summary><p>{left.challenge.prompt}</p></details>}</div>
               <label className="task-picker"><span>Replay task</span><select value={task.taskId} onChange={event => openTask(event.target.value)}>{diff.tasks.map(item => <option key={item.taskId} value={item.taskId}>{item.title}</option>)}</select></label>
             </div>
             {max ? <section className="timeline" aria-label="Timeline">
@@ -389,6 +412,52 @@ function Banner({ children, error, dismiss, retry }: { children: string; error?:
     {retry && <button className="secondary" type="button" onClick={retry}>Retry</button>}
     {dismiss && <button className="dismiss-button" type="button" onClick={dismiss} aria-label="Dismiss message">×</button>}
   </div>;
+}
+
+function Leaderboard({ benchmarks, selected, choose, compare, revision, loaded }: { benchmarks: Map<string, { name: string; runs: number }>; selected: string;
+  choose: (key: string) => void; compare: (first: string, second: string) => void; revision: RunSummary[]; loaded: boolean }) {
+  const [ranking, setRanking] = useState<Ranking>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!loaded || !selected) return;
+    const controller = new AbortController();
+    setError('');
+    api<Ranking>('ranking?' + new URLSearchParams({ benchmark: selected }), { signal: controller.signal })
+      .then(value => { if (!controller.signal.aborted) setRanking(value); })
+      .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+    return () => controller.abort();
+  }, [selected, revision, loaded]);
+  if (!loaded) return <p className="empty" role="status">Loading leaderboard…</p>;
+  if (!benchmarks.size) return <p className="empty">No benchmark runs yet. Start one from a terminal with <code>npm run cli -- bench --help</code>.</p>;
+  const current = ranking?.benchmark.key === selected ? ranking : undefined;
+  const percent = (value: number) => Math.round(value * 100) + '%';
+  return <section aria-label="Leaderboard" className="suite">
+    <div className="section-head">
+      <div><h2>Leaderboard</h2><p>Every run listed here faced exactly the same challenges.</p></div>
+      <label className="task-picker"><span>Benchmark</span><select value={selected} onChange={event => choose(event.target.value)}>
+        {[...benchmarks].map(([key, { name, runs }]) => <option key={key} value={key}>{name} ({runs} {runs === 1 ? 'run' : 'runs'})</option>)}
+      </select></label>
+    </div>
+    {error ? <Banner error>{'Could not load the leaderboard: ' + error}</Banner> : !current ? <p className="empty" role="status">Loading leaderboard…</p> : <>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Leaderboard table"><table>
+        <thead><tr><th>#</th><th>Model</th><th>Passed</th><th>Score</th><th>Time</th><th>Tokens</th><th>Replies</th><th>Against first</th></tr></thead>
+        <tbody>{current.rows.map((row, index) => <tr key={row.id}>
+          <td className="mono">{index + 1}</td>
+          <th scope="row"><span className="task-link"><strong>{row.label}</strong><code>{new Date(row.createdAt).toLocaleString()}{row.attempts > 1 ? ' · ' + row.attempts + ' attempts each' : ''}{row.temperature !== undefined ? ' · temperature ' + row.temperature : ''}</code></span></th>
+          <td className="rate"><b>{percent(row.passRate)}</b><small>likely {percentRange(row.interval)}</small>
+            <span className="rate-bar" aria-hidden="true"><i style={{ left: percent(row.interval.low), width: percent(row.interval.high - row.interval.low) }} /><b style={{ left: percent(row.passRate) }} /></span></td>
+          <td className="mono">{percent(row.score)}</td>
+          <td className="mono">{(row.latencyMs / 1000).toFixed(1)} s</td>
+          <td className="mono">{Math.round(row.tokens).toLocaleString('en-US')}</td>
+          <td className="mono">{row.turns.toFixed(1)}</td>
+          <td>{row.verdict === 'first' ? '—' : <>{row.verdict === 'behind' ? 'Behind' : 'No clear difference'}
+            <button className="text-button" onClick={() => compare(current.rows[0].id, row.id)}>Compare</button></>}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <p className="ranking-note">Passed counts challenges with every check met, and the range is an approximate 95% interval. Score gives partial credit. Time, tokens and replies are averages per challenge.
+        {' '}“No clear difference” means this benchmark cannot separate the two, not that they are equal.{current.benchmark.challenges < 50 && ' With ' + current.benchmark.challenges + ' challenges, only large gaps show. Use 50 or more to compare similar models.'}</p>
+    </>}
+  </section>;
 }
 
 function RunPicker({ side, runs, value, choose }: { side: 'A' | 'B'; runs: RunSummary[]; value: string; choose: (side: 'A' | 'B', value: string) => void }) {
@@ -500,10 +569,10 @@ function Inspector({ side, title, trace, step, tries, attempt, choose }: { side:
     <div className="inspector-stats">
       <span>{turn ? <><b>+{turn.tokens.toLocaleString('en-US')} tok</b> ({totalTokens} total)</> : <>{totalTokens} tok total</>}</span>
       <span>{turn ? <><b>+{turn.latencyMs} ms</b> ({totalLatency} ms total)</> : <>{totalLatency} ms total</>}</span>
-      <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
-      <span title="Run once after the agent finishes. The agent never sees them.">Hidden tests: <b className={trace?.hidden ? trace.hidden.passed ? 'positive' : 'negative' : ''}>{trace?.hidden ? trace.hidden.passed ? 'Passed' : 'Failed' : 'Not recorded'}</b></span>
+      {(!trace?.challenge || trace.challenge.type === 'coding') && <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>}
+      <span title="Run once after the agent finishes. The agent never sees them.">{trace?.challenge ? 'Result' : 'Hidden tests'}: <b className={trace?.hidden ? trace.hidden.passed ? 'positive' : 'negative' : ''}>{trace?.hidden ? trace.hidden.passed ? 'Passed' : 'Failed' : 'Not recorded'}</b>{trace?.score !== undefined && !trace.passed && ' (' + Math.round(trace.score * 100) + '% of checks met)'}</span>
     </div>
-    {trace?.hidden && <details className="hidden-tests"><summary>Hidden test output</summary>
+    {trace?.hidden && <details className="hidden-tests"><summary>{trace.challenge ? 'Checks' : 'Hidden test output'}</summary>
       {!!trace.hidden.unverified.length && <p>Unverified: {trace.hidden.unverified.join('; ')}</p>}
       <pre>{trace.hidden.output || '(no output)'}</pre></details>}
     {!turn ? <p className="missing-turn">{trace && (!recorded || step <= recorded.length)
