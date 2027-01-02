@@ -850,3 +850,24 @@ Worker lifetimes overlap. Failure rendering includes projection and encoding. Pr
 **Decision.** Resolve the workspace path before launching the native checker or test subprocess. The permission grant still covers only the workspace and TypeScript. Collect `--check` output through a private, exclusively created temporary file and stream it through the existing UTF-8 and size checks after exit. Remove the file in a finally block. The native diagnostic path adds temporary disk I/O proportional to the emitted diagnostic and a path lookup. The regular scripted VM route does neither. This change does not alter the reporter pipes used by `node --test`.
 
 **Verification.** On the same Mac, without the TMPDIR workaround, `npm test` on Node 24.16.0 and `npm exec --yes --package=node@22.12.0 -- node --import tsx --test tests/*.test.ts` both passed 69/69. The symlink regression checks real assertion execution, normalized syntax output and file cleanup. The existing oversized and invalid UTF-8 tests also passed. Typecheck, build and the graph check passed.
+
+## Round 15 — lower the cost of checking prototype integrity
+
+**Decision.** For each captured prototype, compare the live key count and fetch each named or symbol descriptor directly. Compare descriptor kind, flags, getter/setter identity and data value using Object.is. This removes intermediate descriptor maps and repeated enumeration of each descriptor's own fields. Keep parent recursion and both checks around user-controlled reads. Reusing an earlier positive verdict could hide a mutation. The new regression exercises changes to flags, symbols, getters, values, same-count key substitutions and prototype ancestry during diagnostic projection.
+
+**Method.** The paired harness now accepts an optional path to another trusted checkout containing the same runner API. With no path it retains the Round 13 worker control. To repeat this comparison from the Round 15 revision, run the following from the repo root after `npm ci`. Use a new directory for the reference.
+
+```sh
+git worktree add --detach ../agentbench-before-descriptors 9d5468d
+npm ci --prefix ../agentbench-before-descriptors
+npm run -s bench:paired -- ../agentbench-before-descriptors
+```
+
+The measured reference was a separate GitHub clone at `9d5468d`. Each checkout uses its own runner and dependencies in one Node process. Paired timings exclude imports, comparison and assertions. The same 25 alternating pairs per schedule and non-latency trace checks as Round 13 apply. The generic output calls the two columns reference and candidate.
+
+| Schedule | Round 14 median ms | Round 15 median ms | Median pair speedup | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential | 29.971 | 27.040 | 1.112× | 23/25 |
+| Concurrent | 28.879 | 25.919 | 1.140× | 24/25 |
+
+[Raw pairs](docs/performance/round-15-paired.json) and [instrumented worker reference](docs/performance/round-15-workers.json) on the Round 12 Mac. The worker reference showed median message verification at 0.552 ms for JSON Patch and 0.519 ms for the resolver. Those diagnostic runs use workers so they cannot explain the default VM wall time directly. Typecheck, build, graph validation, all 70 tests on Node 24.16.0 and all 11 fixture tests on Node 22.12.0 passed.

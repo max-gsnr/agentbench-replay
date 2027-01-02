@@ -281,3 +281,33 @@ test('native checks resolve symlinked temporary roots and clean up diagnostics',
     else process.env.TMPDIR = previous;
   }
 });
+
+test('reporter rechecks prototype descriptors, symbols and ancestors after authored reads', async () => {
+  const report = async (mutation: string) => {
+    const result = await runFixture('', `
+import test from 'node:test';
+test('prototype', () => {
+  const array = [];
+  Object.defineProperty(array, 'observed', { get() {
+    ${mutation}
+    return 42;
+  } });
+  throw Error('test', { cause: array });
+});`);
+    assert.equal(result.exitCode, 1);
+    return result.records.filter(record => 'unverified' in record);
+  };
+  assert.deepEqual(await report(''), []);
+  for (const mutation of [
+    "Object.defineProperty(Array.prototype, 'map', { writable: false });",
+    "Object.defineProperty(Array.prototype, 'map', { get() { throw Error('unexpected'); } });",
+    "Object.defineProperty(Array.prototype, 'map', { value: () => [] });",
+    "Object.defineProperty(Array.prototype, Symbol.iterator, { enumerable: true });",
+    "delete Array.prototype.map; Array.prototype.other = 1;",
+    "Object.defineProperty(Object.prototype, '__proto__', { set: undefined });",
+    "Object.setPrototypeOf(Array.prototype, null);",
+  ]) {
+    const reasons = await report(mutation);
+    assert.ok(reasons.some(item => item.unverified === 'unsupported object prototype or brand'), mutation);
+  }
+});

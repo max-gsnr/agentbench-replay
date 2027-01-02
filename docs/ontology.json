@@ -74,8 +74,8 @@
   },
   "reporting": {
     "summary": "Render TAP and canonical records from test events, retain assertion details and flag incomplete capture. Shared reporter functions live inside a JavaScript template string.",
-    "code": ["src/harness/test-reporter.ts#renderTests", "src/harness/test-reporter.ts#describeFailure", "src/harness/test-reporter.ts#ReportRecord", "src/harness/tools.ts#reportRecords", "src/harness/tools.ts#testResult"],
-    "tests": ["reporter suppresses", "noisy test runs", "hostile failure graphs", "typed reporter text"],
+    "code": ["src/harness/test-reporter.ts#renderTests", "src/harness/test-reporter.ts#describeFailure", "src/harness/test-reporter.ts#unchangedPrototype", "src/harness/test-reporter.ts#ReportRecord", "src/harness/tools.ts#reportRecords", "src/harness/tools.ts#testResult"],
+    "tests": ["reporter suppresses", "noisy test runs", "hostile failure graphs", "typed reporter text", "reporter rechecks prototype"],
     "links": {"supplies": ["trace", "verification"]}
   },
   "trace": {
