@@ -1,14 +1,14 @@
 # AgentBench Replay performance decision log
 
-**Reproduce:** After `npm ci` on Node.js 22.12 or later, run **`npm run bench`** from the repository root. No API key, running app, or prebuilt frontend is needed. The command reports raw samples, median milliseconds per operation, and speedups against the checked-in baseline. It also verifies that the real scripted runs still pass 5/8 and 7/8.
+> **Current policy (Round 20).** Benchmark integrity outranks speed. The VM, worker, source-rewriting and concurrent-scheduling optimizations described in Rounds 1–19 have been removed because they changed what the tool reported about agents. Those sections are kept as a record of the experiment. Their commands, environment variables and speedups do not apply to the current code. The 100× target was exploratory and is retired.
 
-## Goal and result
+**Reproduce:** After `npm ci` on Node.js 22.12 or later, run `npm run bench` for absolute timings, or `npm run bench:paired -- <checkout>` to compare evidence, elapsed time and recorded agent latency with another revision.
 
-Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×** and was not reached. The measured suite workload is two direct harness calls over unchanged scripted edits and fixtures, not CLI startup, saving, UI, HTTP, or live-provider execution. The serial historical baseline and current parallel fast paths perform different execution and isolation work even when results match. These are elapsed-time measurements, not CPU, energy, or memory savings.
+Latest: [Round 21](#round-21--verdicts-the-code-under-test-cannot-forge), including [known limits](#known-limits). The policy change is in [Round 20](#round-20--native-execution-is-the-only-path).
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 11 for the latest measurements and Rounds 1–10 for earlier audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See the final sections for current measurements and reproduction instructions. Rounds 1–11 cover earlier audits.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -804,3 +804,185 @@ These are measured costs and constraints of the retained design, not proofs of p
 | AST lookup and syntax checking | AST lookup **0.831986 ms** isolated (**0.545%** per lookup; **4.364%** extrapolated across eight serial calls); actual summed turns **40 ms** (**26.224%** of suite wall, including I/O/traversal/overlap). Diagnostics: **5 ms** summed; translated compile **0.004049 ms** | Existing in-process diagnostics plus isolated AST lookup measurement; tree reuse was not tested | Not demonstrably negligible, but the measured lookup is not all reusable parse time. Benchmark tree reuse only against repeated identical file bytes, with edit invalidation. |
 | Patch generation and comparison | Patch probe **0.023041 ms** (**0.015%** per patch; **0.272%** extrapolated across 18 serial patches); **27 ms** summed edit turns include I/O; recorded comparison **0.004866 ms** | Kept patch engine; representative probe is under 1% even with that extrapolation | Patch-only estimate is not a measurement of staging or edit I/O, nor a universal large-file bound. |
 | Store and HTTP | Warm get **0.028273 ms**; full HTTP get **0.557460 ms**; empty loopback **0.197555 ms** (**0.130%** for one request relative to a suite) | Existing caches retained; **0%** HTTP transport in benchmark suite execution (the dual suites call the harness directly) | Empty loopback includes client/server JS and does not isolate TCP; transport is relevant separately for the web API. |
+
+## Round 12 — measure actual bundled workers
+
+The handoff starts from `c8ce439` (Round 11). Commit `25a36f2` adds the agent guide, graph and two map tests without changing execution. Use `npm ci`, then `npm run -s map -- performance` for the relevant files. No API credentials, private fixtures or machine-local scripts are needed. Measurements here used Node 24.16.0 on Darwin 25.6.0 arm64, Apple M5, 10 available logical CPUs. On macOS we used `export TMPDIR="$(realpath "$TMPDIR")"` to match Node permission paths under /private/var.
+
+- **Baseline.** `npm run -s bench` on `25a36f2`, default settings. After one warmup, five samples gave median **88.147 ms** sequential and **66.534 ms** concurrent for the two complete scripted suites. [Full baseline samples](docs/performance/round-12-baseline.json). Ratios against the old Linux baseline in that output are cross-machine context only. For the historical 100× goal the budget is 20.455 ms sequential.
+- **Method.** Run `npm run -s bench:workers` for [worker samples](docs/performance/round-12-workers.json). The diagnostic CLI instruments only the certified data URL in its own process. It wraps synchronous reporter functions, uses shared counters outside the record stream, and restores the Worker binding. The production paths have no profiling hooks. Instrumented scripts have extra work and different compilation costs. Use the uninstrumented bench for suite wall time. One warmup and 11 measured sequential pairs used full tasks and real candidate edits. Each pair matched an uninstrumented control on every task and turn field except latency.
+- **Results.** Medians in milliseconds. Boot covers construction through the worker's first message wait. Test time starts at request receipt and includes reporting. Each baseline worker saw one failed deep equality assertion. JSON Patch checked two object brands. The resolver used arrays and checked zero. AST policy workers saw no failures.
+
+| Policy and task | Worker wall | Boot | Tests incl. report | Failure rendering | Brand probes | Of which Headers | Message verification | Encoding |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grep JSON Patch | 54.707 | 28.428 | 24.619 | 17.222 | 13.599 | 12.432 | 1.260 | 0.109 |
+| Grep resolver | 41.144 | 28.234 | 11.544 | 3.794 | 0 | 0 | 1.740 | 0.100 |
+| AST JSON Patch | 34.633 | 27.421 | 6.233 | 0 | 0 | 0 | 0 | 0 |
+| AST resolver | 34.602 | 27.137 | 6.523 | 0 | 0 | 0 | 0 | 0 |
+
+Worker lifetimes overlap. Failure rendering includes projection and encoding. Projection includes the brand and message checks. Do not sum these medians. Resolver parser wait was under 0.3 ms at the median for each policy.
+
+**Decision.** Prioritize fresh VM execution for the two remaining audited fixtures. Repeated worker startup dominates even for successful tasks, and cold Headers initialization dominates the JSON Patch failure. Keep the real clone, TypeScript parser, native strict assertions and brand checks. Require agreement with both the worker reference and native subprocess, including structured records, before adopting a change. Leave model and custom code on the existing subprocess path. The earlier VM attempt failed on cross-realm object and array prototypes.
+
+**Checks.** All 66 tests, build and typecheck passed at handoff with the macOS path workaround. The worker probe also passed strict standalone TypeScript checking. An independent native subprocess run compared equal for all 16 fresh scripted traces.
+
+## Round 13 — fresh VM contexts for the remaining scripted edits
+
+**Decision.** Use the existing fresh-context fixture runner for JSON Patch and the AST import resolver after the existing scripted identity, source and test checks. The resolver keeps the exact prepared expression and the real parent TypeScript parser. The VM copies its list into a local array before running the fixture's own mapping logic. JSON Patch uses native structuredClone and assigns the context's own prototypes to the new plain objects and arrays. Unsupported clone values or parser errors force native retry. No edits to fixture source, expected outputs or saved runs.
+
+**Trade-off.** Each new context shares the host process. This replaces two single-use threads per suite for the reviewed inputs. The VM adapter supports these fixtures only. Native strict assertions still compare prototypes. Generated-message validation accepts an unchanged, pre-captured Object prototype from the test realm, as it already does for arrays. The hidden-state checks and generated message comparison still run. Live provider code, unknown edits and the untouched DAG starter continue to use a subprocess. Keep `AGENTBENCH_FIXTURE_WORKERS=1` for the worker reference. The cold-worker and worker-TypeScript controls still request the relevant worker path. The standalone resolver benchmark now says “AST resolver fixture test” to identify the workload across modes.
+
+**Paired measurements.** Same machine and Node 24.16.0 as Round 12. Run `npm run -s bench:paired` with the default environment. The control selects the former worker paths in this tree using the flag above. It is a same-process execution-mode comparison, not a checkout of the previous revision. Each schedule uses one warmup pair then 25 pairs in alternating order. Timers cover the two complete harness calls. Assertions outside the timer check outcomes, turn 2 divergence, verified differences and every task and turn field except latency against the worker warmup. [Raw pairs](docs/performance/round-13-paired.json).
+
+| Schedule | Workers median ms | VM median ms | Median pair speedup | VM wins |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential | 84.698 | 29.507 | 2.859× | 25/25 |
+| Concurrent | 53.200 | 27.973 | 1.887× | 25/25 |
+
+[Standalone bench](docs/performance/round-13-bench.json) measured 31.601 ms sequential and 29.115 ms concurrent. Both the paired and standalone sequential medians remain above 20.455 ms. Overlapping tool durations cannot be summed into wall time.
+
+**Verification.** Build, typecheck, worker probe and all 68 tests passed on Node 24.16.0 with the canonical temporary directory. Tests now compare structured test evidence for starters, complete fixes and both policies. Adapter tests cover clone identity, cycles, sparse arrays and native retry signals. Node 22.12.0 passed 67/68, including all new parity checks. The oversized syntax diagnostic test also failed on a clean GitHub clone at the unchanged Round 12 commit `281dc45`. On this Mac, a standalone Node 22.12.0 child returned only 8192 bytes of stderr through a pipe for a 60,000-character syntax error, below the harness's 48,000-character cap. Resolve this separately before relying on native syntax replay on that runtime.
+
+## Round 14 — portable native controls
+
+**Problem.** The macOS reference path had two independent problems. A symlink in the default temporary path led to permission failures on import, and Node 22.12.0 could exit with a short syntax diagnostic in a pipe. On the Round 12 control, a 60,000-character malformed source produced 8192 bytes over the pipe and 60,234 bytes in a file. The shorter prefix had no trustworthy truncation marker.
+
+**Decision.** Resolve the workspace path before launching the native checker or test subprocess. The permission grant still covers only the workspace and TypeScript. Collect `--check` output through a private, exclusively created temporary file and stream it through the existing UTF-8 and size checks after exit. Remove the file in a finally block. The native diagnostic path adds temporary disk I/O proportional to the emitted diagnostic and a path lookup. The regular scripted VM route does neither. This change does not alter the reporter pipes used by `node --test`.
+
+**Verification.** On the same Mac, without the TMPDIR workaround, `npm test` on Node 24.16.0 and `npm exec --yes --package=node@22.12.0 -- node --import tsx --test tests/*.test.ts` both passed 69/69. The symlink regression checks real assertion execution, normalized syntax output and file cleanup. The existing oversized and invalid UTF-8 tests also passed. Typecheck, build and the graph check passed.
+
+## Round 15 — lower the cost of checking prototype integrity
+
+**Decision.** For each captured prototype, compare the live key count and fetch each named or symbol descriptor directly. Compare descriptor kind, flags, getter/setter identity and data value using Object.is. This removes intermediate descriptor maps and repeated enumeration of each descriptor's own fields. Keep parent recursion and both checks around user-controlled reads. Reusing an earlier positive verdict could hide a mutation. The new regression exercises changes to flags, symbols, getters, values, same-count key substitutions and prototype ancestry during diagnostic projection.
+
+**Method.** The paired harness now accepts an optional path to another trusted checkout containing the same runner API. With no path it retains the Round 13 worker control. To repeat this comparison from the Round 15 revision, run the following from the repo root after `npm ci`. Use a new directory for the reference.
+
+```sh
+git worktree add --detach ../agentbench-before-descriptors 9d5468d
+npm ci --prefix ../agentbench-before-descriptors
+npm run -s bench:paired -- ../agentbench-before-descriptors
+```
+
+The measured reference was a separate GitHub clone at `9d5468d`. Each checkout uses its own runner and dependencies in one Node process. Paired timings exclude imports, comparison and assertions. The same 25 alternating pairs per schedule and non-latency trace checks as Round 13 apply. The generic output calls the two columns reference and candidate.
+
+| Schedule | Round 14 median ms | Round 15 median ms | Median pair speedup | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential | 29.971 | 27.040 | 1.112× | 23/25 |
+| Concurrent | 28.879 | 25.919 | 1.140× | 24/25 |
+
+[Raw pairs](docs/performance/round-15-paired.json) and [instrumented worker reference](docs/performance/round-15-workers.json) on the Round 12 Mac. The worker reference showed median message verification at 0.552 ms for JSON Patch and 0.519 ms for the resolver. Those diagnostic runs use workers so they cannot explain the default VM wall time directly. Typecheck, build, graph validation, all 70 tests on Node 24.16.0 and all 11 fixture tests on Node 22.12.0 passed.
+
+## Round 16 — defer the TypeScript dependency link
+
+All 16 ordinary scripted attempts now use a parent-side parser or do not need TypeScript during fixture execution. Creating a node_modules directory and a TypeScript symlink for each attempt imposed setup and teardown work even when no native module loader used it.
+
+**Decision.** Keep real workspace files, authoritative reads and cleanup. Defer the dependency link for scripted workspaces until the first worker or native test, sharing its setup promise for later calls. Other workspaces retain eager linking. This moves a potential filesystem error to the first native test for scripted inputs. A regression test runs the resolver, applies an extra edit that disqualifies VM execution and verifies complete output from two subsequent native tests.
+
+**Measurements.** Same Mac and Node 24.16.0. Use the Round 15 worktree recipe with commit `8144d40`. [Raw pairs](docs/performance/round-16-paired.json) show 26.974 → 25.001 ms sequential (1.096× paired) and 25.629 → 22.769 ms concurrent (1.135× paired). Both won 25/25, with identical task and turn evidence except latency. All 12 fixture tests, graph check and typecheck passed.
+
+## Round 17 — one timed invocation per synchronous fixture
+
+**Rejected alternative.** A bounded 32-entry cache of compiled VM scripts keyed by filename and exact source had median paired gains of 1.020× sequential and 1.013× concurrent. It won only 18/25 and 15/25 pairs. [Exploratory samples](docs/performance/round-17-cache-probe.json). Removed the cache to avoid retaining compiled code for a marginal benefit.
+
+**Decision.** For six explicitly listed synchronous fixtures, evaluate the two separately scoped module expressions and run both cases under one VM timeout. This removes three watchdog setups per attempt. Each attempt still has a fresh context. A failure is reported individually and subsequent tests run. Async DAG and limiter tests retain individual awaited calls. A declared async callback or an unexpected return forces native retry, with a rejection handler for an unexpected Promise. The one-second limit is now shared by setup and both synchronous cases, so an unusually slow fixture can fall back sooner. There is no change to the provider path.
+
+**Measurements.** Same host, Node 24.16.0 and Round 15 recipe with reference `3e28683`. [Raw pairs](docs/performance/round-17-paired.json) show 24.595 → 21.530 ms sequential (1.097× paired, 23/25) and 22.153 → 20.432 ms concurrent (1.091× paired, 22/25). The sequential goal remains unmet. All 13 fixture tests and typecheck passed. A separate infinite-loop probe rejected with ERR_SCRIPT_EXECUTION_TIMEOUT. Regression coverage compares individual and batched evidence across repeated runs, including a failed first test, a successful second test and separate module declarations.
+
+## Round 18 — asynchronous workspace I/O and cleanup
+
+**Decision.** Use promisified callback reads and writes for the small workspace files. The VM-only directory normally holds exactly two known files. Unlink them asynchronously and try removing the directory directly. Keep recursive removal for leftovers, failed attempts, and native or worker workspaces. Workspace contents are still read from disk on every tool call. A focused regression covers a missing file, an unexpected nested directory and a repeated close.
+
+**Alternatives.** Promisified I/O alone showed 1.043× sequential and 1.067× concurrent paired medians in an exploratory run. Starting all writes at once instead of preserving staged write order showed 1.036× and 1.048× versus the same reference. That additional change was dropped.
+
+**Measurements.** Round 15 recipe with reference `2a080db` on Node 24.16.0. [Final pairs](docs/performance/round-18-paired.json) show 21.807 → **19.815 ms** sequential (1.098× paired, 23/25) and 20.343 → **18.206 ms** concurrent (1.107× paired, 22/25). Typecheck, graph and cleanup regression passed. The sequential candidate ranged from 17.541 to 41.707 ms, with 18/25 below the historical 20.455 ms budget. A median below that budget on a different machine cannot establish a 100× speedup. Recheck from a clean clone against the original pre-optimization harness on the same host.
+
+## Round 19 — same-machine verification and handoff
+
+The harness under test is `737d8f7` cloned from GitHub with `npm ci`. The Round 19 comparison script adds an explicit mode for the original benchmark. There are no further execution changes. Host details match Round 12, Node 24.16.0 on Darwin arm64, Apple M5, 10 available logical CPUs. These runs time two full eight-task scripted evaluations from the harness API. They exclude app startup, HTTP, storage, the UI and live providers. Times are elapsed milliseconds. Speed is the median of each reference/candidate pair's ratio.
+
+| Reference and schedule | Reference median | Candidate median | Paired speedup | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| [Round 11](docs/performance/round-19-round11.json) `c8ce439`, sequential | 87.165 | 21.369 | **4.089×** | 25/25 |
+| Round 11, concurrent | 61.326 | 21.069 | **2.906×** | 25/25 |
+| [Original](docs/performance/round-19-original.json) `2e727bc`, sequential | 1600.124 | 23.200 | **67.344×** | 11/11 |
+
+[Standalone samples](docs/performance/round-19-standalone.json) measured 22.171 ms sequential and 19.824 ms concurrent. The historical Linux baseline embedded in the standalone output is from another host. Its ratios are unsuitable for deciding whether this machine achieved 100×. A 100× reduction from the remeasured original median requires about **16.0 ms** sequential on this host. That goal remains open. The Round 18 result below 20.455 ms did not repeat in the final sequential cohorts.
+
+**Correctness controls.** Each cohort starts with one warmup pair and alternates reference-first and candidate-first order. The modern comparison requires identical task and turn fields except latency, including tokens, costs, patches, outputs, verification reasons and structured test records. It asserts 5/8 and 7/8, eight verified differences and first divergence at turn 2. The original reporter predates structured evidence and emits timing lines. Its comparison checks task IDs, titles, pass flags, turn order, action summaries, tool names and arguments, context, patches, exit codes, test status, non-test output and both TAP result lines. Timing, cost, token estimates and full test diagnostic text are excluded only for this historical comparison. It is expected to be unverified. The original used sequential task scheduling and native processes. Today's audited scripted execution uses different isolation and scheduling. No performance inference about executing arbitrary code follows from these numbers.
+
+### Reproduce from GitHub
+
+Use a full clone of the branch or its merged history with access to the named commits. Run the following in a fresh checkout. The comparison loads code from each reference directory, so use trusted checkouts. On macOS, the original and Round 11 revisions need the canonical temporary path. The current revision runs without the workaround.
+
+```sh
+npm ci
+npm run -s map -- --check
+npm run typecheck
+npm run build
+npm test
+git worktree add --detach ../agentbench-round11 c8ce439
+git worktree add --detach ../agentbench-original 2e727bc
+npm ci --prefix ../agentbench-round11
+npm ci --prefix ../agentbench-original
+if [ "$(uname)" = Darwin ]; then export TMPDIR="$(realpath "$TMPDIR")"; fi
+npm run -s bench:paired -- ../agentbench-round11
+npm run -s bench:paired -- ../agentbench-original --original
+npm run -s bench
+```
+
+The clean clone passed all **73 tests** on both Node 22.12.0 and 24.16.0, plus graph validation, typecheck and build. The fresh-clone tests used the default temporary path. Neither bundled recording changed. No live provider was called.
+
+**Next experiment.** Measure how much time fresh context creation, pre-execution prototype snapshots, VM invocation and asynchronous file operations contribute to actual suite wall time. Compare serial and concurrent schedules separately. Keep the native parity tests, fresh per-task state and post-edit reads. Compare against `737d8f7` using the Round 15 recipe and retain the original checkout as the long-term control.
+
+## Round 20 — native execution is the only path
+
+**Question.** If two agents are evaluated with this tool, can differences in the results be attributed to the agents? This round audits all work since the original revision `2e727bc` against that standard.
+
+**Finding.** The fast paths kept scores and traces correct but changed recorded latency enough to reverse a conclusion. [Eleven alternating pairs](docs/performance/round-20-native-vs-fast.json) compare `69f38e4` (fast) with native-only execution on Node 24.16.0, Apple M5:
+
+| Mean recorded latency per task, median of 11 | Grep agent | AST agent | AST minus Grep |
+| --- | ---: | ---: | ---: |
+| Fast paths `69f38e4` | 3.5 ms | 2.4 ms | **−0.75 ms** |
+| Native only | 95.6 ms | 131.6 ms | **+36.3 ms** |
+
+The AST agent makes an extra syntax-check call in every task, which costs a process start. The fast path compiled known sources in-process, so the cost vanished. All evidence except latency is identical in every pair. The original revision also shows the AST agent slower.
+
+**Removed.**
+
+| Change | Why it compromised the benchmark |
+| --- | --- |
+| VM execution of eight named fixtures | Chosen by task ID. New tasks and live models never received it. A substitute for the real runtime |
+| Resolver source rewriting, and host TypeScript parsing | Tested different code from the code the agent wrote |
+| Prestarted and single-use workers | Moved startup cost outside the recorded turn |
+| In-process syntax check for known patches | Skipped the cost of a tool call only for scripted agents |
+| Starter syntax-tree cache shared across runs | The second agent to run could reuse work paid for by the first |
+| Up to four concurrent tasks, and concurrent suites | Tasks competed for CPU while their latency was recorded |
+| Deferred TypeScript link, known-file cleanup | Different setup for scripted and live agents |
+| DAG-only stderr path normalization | Keyed to one fixture. Now applies to every task |
+| Replay-only evidence in live model history | Grew the prompt with duplicate diagnostics the agent would not normally see |
+
+**Kept.** The task suite, scripted patches and bundled recordings are byte-identical to the original. The comparison engine returns the same metrics, outcomes and first divergence as the original on the bundled recordings in both directions and against itself. Recording, response and asset caches validate file metadata or object identity and only affect replay. Complete syntax diagnostics, three-valued comparison and structured test evidence improve integrity.
+
+**Cost.** Two suites take 1847 ms instead of 23 ms. That is the price of starting real processes, and it is accepted.
+
+**Guard.** A test runs every fixture under its own ID and as an unfamiliar task and requires identical evidence. `bench:paired` now reports recorded agent latency as well as elapsed time. The worker profilers and cross-host baseline files were removed with the code they measured.
+
+## Round 21 — verdicts the code under test cannot forge
+
+**Finding.** The structured reporter introduced during the audit rounds sent its verdict over an unauthenticated pipe in the same process as the agent's code. A module that wrote `true` to file descriptor 4 and exited scored a pass with no tests run, and the trace was marked fully verified. The original TAP parser had an equivalent hole through stdout. Four of five forgeries in the new test passed on Round 20 (`2da0934`). None pass now.
+
+**Change.** The parent sends a random key on a separate pipe. The reporter reads it to the end before any fixture code loads, keeps the original write and serialization functions, and prefixes each record. Unauthenticated records are rejected and make the trace unverified.
+
+**Finding.** The structured reporter also stopped replacing the workspace path in stdout, which the original did. Code that logged its own location produced a different trace in every run. Both streams now use the same replacement, and retain segments so a program that prints the literal placeholder remains distinguishable.
+
+**Measurements.** [Eleven pairs](docs/performance/round-21-authenticated-vs-round-20.json) against Round 20 have identical evidence. Suite time is 1841 ms for both. AST minus Grep recorded latency is +36.3 ms before and +36.6 ms after. All 68 tests pass on Node 24.16.0 and 22.12.0.
+
+### Known limits
+
+These predate the optimization work and are not fixed here. Consider them before drawing conclusions about live agents.
+
+- **Tests share a process with the code they test.** Code can still replace `assert.equal` with a no-op and pass. This was confirmed on the current revision. Closing it needs assertions that run outside the agent's process, or hidden tests and review of passing patches.
+- **Live agents see this project's test report, not Node's.** It is deterministic and complete but omits stack traces and source locations. All agents see the same format. It is less representative of normal development.
+- **One attempt per task, in a fixed order.** Pass rates have no confidence interval, and latency is not counterbalanced between agents.
+- **Eight small synthetic tasks.** The scripted agents apply predetermined and sometimes different patches. Their gap demonstrates the replay UI. It is not evidence about grep or AST retrieval.
+- **Paths inside assertion values are not replaced.** They can produce a false difference, never a false match.

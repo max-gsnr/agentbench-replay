@@ -1,0 +1,75 @@
+{
+  "node": "v24.16.0",
+  "os": "darwin",
+  "cpu": "Apple M5",
+  "reference": "2e727bce78c57ce82a1a50476d77c30dea2e8cea",
+  "evidence": "historical shared fields",
+  "parallelism": 10,
+  "warmupPairs": 1,
+  "trials": 11,
+  "sequential": {
+    "medianMs": {
+      "reference": 1600.1242499999998,
+      "candidate": 23.200333000000683
+    },
+    "medianPairedSpeedup": 67.34429919604835,
+    "candidateWins": 11,
+    "samples": [
+      {
+        "referenceFirst": true,
+        "reference": 1579.0430420000002,
+        "candidate": 27.032874999999876
+      },
+      {
+        "referenceFirst": false,
+        "reference": 1600.1242499999998,
+        "candidate": 20.848042000000532
+      },
+      {
+        "referenceFirst": true,
+        "reference": 1604.491709,
+        "candidate": 24.097666000000572
+      },
+      {
+        "referenceFirst": false,
+        "reference": 1588.2787910000006,
+        "candidate": 22.37483400000019
+      },
+      {
+        "referenceFirst": true,
+        "reference": 1615.5051249999997,
+        "candidate": 24.211957999999868
+      },
+      {
+        "referenceFirst": false,
+        "reference": 1615.8822920000002,
+        "candidate": 20.79200000000128
+      },
+      {
+        "referenceFirst": true,
+        "reference": 1562.410167,
+        "candidate": 23.200333000000683
+      },
+      {
+        "referenceFirst": false,
+        "reference": 1595.1417500000007,
+        "candidate": 20.678499999999985
+      },
+      {
+        "referenceFirst": true,
+        "reference": 1588.1369579999991,
+        "candidate": 24.108500000002095
+      },
+      {
+        "referenceFirst": false,
+        "reference": 1642.47725,
+        "candidate": 21.011125000000902
+      },
+      {
+        "referenceFirst": true,
+        "reference": 1606.7948340000003,
+        "candidate": 24.43395899999814
+      }
+    ]
+  }
+}

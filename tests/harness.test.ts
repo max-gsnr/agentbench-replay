@@ -2,13 +2,20 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
-import { runFixture } from '../src/harness/fixture-vm.js';
 import { diffRuns, freezeLoadedRecording } from '../src/harness/diff.js';
 import { decodeAction } from '../src/harness/providers.js';
 import { runEval, runScriptedPair } from '../src/harness/runner.js';
 import { readRun } from '../src/harness/store.js';
 import { Workspace } from '../src/harness/tools.js';
 import { suite } from '../src/tasks/suite.js';
+
+async function nativeFixture(tests: string) {
+  const workspace = await Workspace.create({ ...suite[0], files: {
+    'main.mjs': 'export function helper() {}', 'main.test.mjs': tests,
+  } });
+  try { return await workspace.run('run_tests', {}); }
+  finally { await workspace.close(); }
+}
 
 test('suite is unique, self-contained, and every untouched starter fails a real assertion', async () => {
   assert.equal(suite.length, 8);
@@ -107,7 +114,7 @@ test('bundled native TAP and fresh reruns agree on the first divergence for ever
   assert.deepEqual(comparison.tasks.map(task => [task.taskId, task.firstDivergence]), suite.map(task => [task.id, null]));
 });
 
-test('concurrent scripted pair preserves the sequential results and metrics', async () => {
+test('scripted pair reproduces independent results and metrics', async () => {
   const [baseline, ast] = await runScriptedPair();
   assert.deepEqual([baseline.config.id, ast.config.id], ['baseline-grep-v1', 'ast-lsp-v2']);
   for (const run of [baseline, ast]) {
@@ -119,8 +126,8 @@ test('concurrent scripted pair preserves the sequential results and metrics', as
   }
 });
 
-test('cached starter trees never hide a workspace edit', async () => {
-  const workspace = await Workspace.create(suite[0], true);
+test('AST retrieval always observes a workspace edit', async () => {
+  const workspace = await Workspace.create(suite[0]);
   try {
     const search = (query: string) => workspace.run('ast_chunk_search', { query });
     const prior = await search('get');
@@ -463,7 +470,7 @@ test('structured assertion diffs retain Array, Map and Set subclass names', asyn
 
 test('structured assertion diffs retain RegExp source and flags and Date timestamps', async () => {
   const report = async (pattern: string, date: string) => {
-    const result = await runFixture('export function helper() {}', `
+    const result = await nativeFixture(`
 import assert from 'node:assert/strict';
 import test from 'node:test';
 test('pattern', () => assert.throws(() => { throw Error('mismatch'); }, ${pattern}, 'pattern mismatch'));
@@ -487,7 +494,7 @@ test('date', () => assert.deepEqual(new Date(0), new Date(${date}), 'date mismat
 
 test('structured assertion diffs distinguish sparse arrays from empty arrays', async () => {
   const report = async (expected: string) => {
-    const result = await runFixture('export function helper() {}', `
+    const result = await nativeFixture(`
 import assert from 'node:assert/strict';
 import test from 'node:test';
 test('array', () => assert.deepEqual(null, ${expected}, 'array mismatch'));
@@ -503,7 +510,7 @@ test('array', () => assert.deepEqual(null, ${expected}, 'array mismatch'));
   assert.match(huge, /expected:\n\s+Array:\n\s+length: 4294967295\b/);
 });
 
-test('hostile failure graphs preserve every result and the summary in native and VM tests', async () => {
+test('hostile failure graphs preserve every result and the summary in native tests', async () => {
   const shapes = [
     'Object.freeze(Error("leaf"))', 'Object.seal(Error("leaf"))', 'Object.preventExtensions(Error("leaf"))',
     'new Proxy({}, new Proxy({}, { get() { throw Error("trap"); } }))',
@@ -534,12 +541,9 @@ test('hostile failure graphs preserve every result and the summary in native and
       return result.testOutput!.report;
     } finally { await workspace.close(); }
   };
-  const [report, moved, changed, vm] = await Promise.all([
+  const [report, moved, changed] = await Promise.all([
     record(source()), record(source('\n\n\n')), record(source('', 'changed')),
-    runFixture('export function helper() {}', source()),
   ]);
-  assert.equal(vm.exitCode, 1);
-  assert.equal(report, vm.output);
   assert.equal(report, moved);
   assert.notEqual(report, changed);
   assert.deepEqual(report.match(/^(?:not )?ok .*$/gm), [
@@ -554,7 +558,7 @@ test('hostile failure graphs preserve every result and the summary in native and
   assert.doesNotMatch(report, /main\.test\.mjs:/);
 });
 
-test('each readable Error field survives a hostile sibling in native and VM reports', async () => {
+test('each readable Error field survives a hostile sibling in native reports', async () => {
   const shapes = [
     'Object.freeze(leaf)', 'Object.seal(leaf)', 'Object.preventExtensions(leaf)',
     '[leaf, new Proxy({}, new Proxy({}, { get() { throw Error("trap"); } }))]',
@@ -575,16 +579,13 @@ test('each readable Error field survives a hostile sibling in native and VM repo
   const read = async (body: string) => {
     const workspace = await Workspace.create({ ...suite[0], files: { ...suite[0].files, 'main.test.mjs': body } });
     try {
-      const [native, vm] = await Promise.all([
-        workspace.run('run_tests', {}), runFixture('export function helper() {}', body),
-      ]);
+      const native = await workspace.run('run_tests', {});
       assert.equal(native.exitCode, 1);
-      assert.equal(vm.exitCode, 1);
-      assert.equal(native.testOutput!.report, vm.output);
-      assert.match(vm.output, new RegExp('^# tests ' + (shapes.length + 1) + '$', 'm'));
-      assert.match(vm.output, new RegExp('^ok ' + (shapes.length + 1) + ' - following$', 'm'));
-      assert.doesNotMatch(vm.output, /Unavailable error description/);
-      return vm.output.match(/^not ok .*\n(?:.*\n)*?  \.\.\.$/gm)!;
+      const report = native.testOutput!.report;
+      assert.match(report, new RegExp('^# tests ' + (shapes.length + 1) + '$', 'm'));
+      assert.match(report, new RegExp('^ok ' + (shapes.length + 1) + ' - following$', 'm'));
+      assert.doesNotMatch(report, /Unavailable error description/);
+      return report.match(/^not ok .*\n(?:.*\n)*?  \.\.\.$/gm)!;
     } finally { await workspace.close(); }
   };
   const baseline = await read(source());
@@ -599,7 +600,7 @@ test('each readable Error field survives a hostile sibling in native and VM repo
 
 test('structured failures distinguish user assertion text, long strings and typed placeholders', async () => {
   const report = async (statement: string, offset = '') => {
-    const result = await runFixture('export function helper() {}', offset + `
+    const result = await nativeFixture(offset + `
 import test from 'node:test';
 import assert from 'node:assert/strict';
 test('failure', () => { ${statement} });

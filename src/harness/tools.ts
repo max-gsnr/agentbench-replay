@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { createInterface } from 'node:readline';
-import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -10,48 +11,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
-import { compileFixture, runFixture } from './fixture-vm.js';
-import { scriptedEdit, suite } from '../tasks/suite.js';
-import { TestWorker } from './test-worker.js';
 import { childReporter, type ReportRecord } from './test-reporter.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
-// Fixtures requiring host-realm APIs use a fresh Node test worker.
-const vmFixtures = new Set([
-  'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
-  'sql-builder-escape', 'async-dag-scheduler',
-]);
-export function prestartsTestWorker(task: EvalTask) {
-  return suite.includes(task) && !vmFixtures.has(task.id) &&
-    process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1' && process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1';
-}
-const resolverSource = /^import ts from 'typescript';\n/;
-const resolverParse = /const tree = ts\.createSourceFile\(from, source, ts\.ScriptTarget\.Latest, true\);\n  return tree\.statements\.filter\(node => ts\.isImportDeclaration\(node\) && ts\.isStringLiteral\(node\.moduleSpecifier\)\)\n    \.map\(node => resolveImport\(from, node\.moduleSpecifier\.text, files\)\);/;
-
-function parseImportSpecifiers(file: string, source: string): string[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  return tree.statements.flatMap(node =>
-    ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) ? [node.moduleSpecifier.text] : []);
-}
-
-const starterTrees = new WeakMap<EvalTask, Map<string, ts.SourceFile>>();
-
-function searchTree(file: string, source: string, task?: EvalTask) {
-  if (!task || source !== task.files[file]) return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  let trees = starterTrees.get(task);
-  if (!trees) {
-    trees = new Map();
-    starterTrees.set(task, trees);
-  }
-  const existing = trees.get(file);
-  if (existing?.text === source) return existing;
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-  trees.set(file, tree);
-  return tree;
-}
 
 type Result = Pick<TraceTurn, 'output' | 'exitCode' | 'diff' | 'testStatus' | 'testOutput' |
   'unverifiedReasons' | 'outputSegments'> & { context?: TraceTurn['context'] };
@@ -122,7 +87,7 @@ function reportRecords() {
 
 function testResult(code: number, passed: boolean, report: string, stdout = '', stderr = '', digest = '',
   stdoutBytes?: string, stderrBytes?: string, records?: ReturnType<typeof reportRecords>, complete = false,
-  stderrSegments?: string[]): Result {
+  stdoutSegments?: string[], stderrSegments?: string[]): Result {
   const incomplete = (digest ? '[output truncated]' : '') + (code === 124 ? '[command timed out]' : '');
   const reportOverflow = Boolean(digest.split(':')[2]);
   const outputOverflow = Boolean(digest || stdout.length + stderr.length + report.length > outputLimit);
@@ -138,11 +103,11 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
   }
   const retained = reportOverflow && metadata?.results ? report + '\n[report truncated; retained test results]\n' + metadata.results : report;
   return { output, testOutput: { report: retained, stdout, stderr, incomplete: incomplete + digest, ...metadata,
-    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }), ...(stderrSegments && { stderrSegments }) },
+    ...(stdoutBytes && { stdoutBytes }), ...(stderrBytes && { stderrBytes }), ...(stdoutSegments && { stdoutSegments }), ...(stderrSegments && { stderrSegments }) },
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
-function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> {
+function nativeTests(cwd: string): Promise<Result> {
   return new Promise(resolve => {
     const child = spawn(process.execPath, [
       '--disable-warning=ExperimentalWarning', permissionFlag,
@@ -150,8 +115,11 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
       '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
     ], {
       cwd, env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
     });
+    // Authenticate reporter records. The code under test can write to the same pipe.
+    const key = randomUUID();
+    (child.stdio as unknown as NodeJS.WritableStream[])[5].on('error', () => {}).end(key);
     const stdout = captureStream(), stderr = captureStream(), report = capture();
     const records = reportRecords();
     let passed = false, complete = false;
@@ -162,7 +130,8 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
     (child.stdio[3] as NodeJS.ReadableStream).setEncoding('utf8').on('data', report.write);
     createInterface({ input: child.stdio[4] as NodeJS.ReadableStream }).on('line', line => {
       try {
-        const value = JSON.parse(line);
+        if (!line.startsWith(key)) throw new Error('Unauthenticated record');
+        const value = JSON.parse(line.slice(key.length));
         if (typeof value === 'boolean') { passed = value; complete = true; }
         else records.write(value);
       } catch { records.write({ unverified: 'invalid reporter record' }); }
@@ -172,11 +141,11 @@ function nativeTests(cwd: string, normalizeDagStderr: boolean): Promise<Result> 
     child.on('close', code => {
       clearTimeout(timer);
       const a = stdout.close(), b = stderr.close(), c = report.close();
-      const stderrSegments = normalizeDagStderr ? workspaceSegments(b.prefix, cwd) : undefined;
+      const stdoutSegments = workspaceSegments(a.prefix, cwd), stderrSegments = workspaceSegments(b.prefix, cwd);
       resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
-        c.prefix.trimEnd(), a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
+        c.prefix.trimEnd(), stdoutSegments?.join('<workspace>') ?? a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
         [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-        a.invalidBytes, b.invalidBytes, records, complete, stderrSegments));
+        a.invalidBytes, b.invalidBytes, records, complete, stdoutSegments, stderrSegments));
     });
   });
 }
@@ -185,68 +154,53 @@ function workspaceSegments(text: string, cwd: string) {
   return text.includes(cwd) ? text.split(cwd) : undefined;
 }
 
-function node(args: string[], cwd: string): Promise<Result> {
-  return new Promise(resolve => {
-    const child = spawn(process.execPath, args, {
+async function nativeSyntaxCheck(cwd: string): Promise<Result> {
+  // On macOS Node 22 can exit before a pipe drains, silently losing all but
+  // 8192 bytes. A file descriptor receives synchronous diagnostics on exit.
+  const path = join(cwd, '.syntax-' + randomUUID());
+  const file = await open(path, 'wx+', 0o600);
+  try {
+    const child = spawn(process.execPath, ['--check', 'main.mjs'], {
       cwd,
       env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', file.fd, file.fd],
     });
-    let output = '';
-    let invalid = false;
-    let truncated = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
-    const collect = (text: string) => {
-      truncated ||= output.length + text.length > outputLimit;
-      if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
+    let code: number | null;
+    try { [code] = await once(child, 'close'); }
+    catch (error) {
+      return { output: (error as Error).message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] };
+    } finally { clearTimeout(timer); }
+
+    const stream = captureStream();
+    for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) stream.write(chunk);
+    const { prefix, digest, invalidBytes } = stream.close();
+    const outputSegments = workspaceSegments(prefix, cwd) ?? (prefix || code !== 0 ? [prefix] : undefined);
+    const unverifiedReasons = [
+      ...(digest ? ['syntax-check output truncated'] : []),
+      ...(code && !timedOut && !prefix ? ['syntax check failed without diagnostics'] : []),
+      ...(invalidBytes ? ['syntax-check output contains undecodable bytes'] : []),
+      ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
+    ];
+    return {
+      output: (outputSegments?.join('<workspace>') ?? prefix).trimEnd() +
+        (digest ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
+      exitCode: timedOut ? 124 : code ?? 1,
+      ...(outputSegments && { outputSegments }),
+      ...(unverifiedReasons.length && { unverifiedReasons }),
     };
-    const decoders = [child.stdout, child.stderr].map(stream => {
-      const decoder = new StringDecoder('utf8');
-      const validator = new TextDecoder('utf-8', { fatal: true });
-      stream.on('data', (bytes: Buffer) => {
-        if (!invalid) {
-          try { validator.decode(bytes, { stream: true }); } catch { invalid = true; }
-        }
-        collect(decoder.write(bytes));
-      });
-      return () => {
-        if (!invalid) {
-          try { validator.decode(); } catch { invalid = true; }
-        }
-        collect(decoder.end());
-      };
-    });
-    child.on('error', error => {
-      clearTimeout(timer);
-      resolve({ output: error.message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] });
-    });
-    child.on('close', code => {
-      clearTimeout(timer);
-      for (const finish of decoders) finish();
-      const outputSegments = workspaceSegments(output, cwd) ?? (output || code !== 0 ? [output] : undefined);
-      const unverifiedReasons = [
-        ...(truncated ? ['syntax-check output truncated'] : []),
-        ...(invalid ? ['syntax-check output contains undecodable bytes'] : []),
-        ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
-      ];
-      resolve({
-        output: (outputSegments?.join('<workspace>') ?? output).trimEnd() +
-          (truncated ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
-        exitCode: timedOut ? 124 : code ?? 1,
-        ...(outputSegments && { outputSegments }),
-        ...(unverifiedReasons.length && { unverifiedReasons }),
-      });
-    });
-  });
+  } finally {
+    try { await file.close(); }
+    finally { await rm(path, { force: true }); }
+  }
 }
 
 export class Workspace {
-  private worker?: TestWorker;
+  private constructor(private readonly cwd: string, private readonly paths: string[],
+    private readonly tests: string | undefined) {}
 
-  private constructor(private readonly cwd: string, private readonly paths: string[], private readonly scripted?: EvalTask) {}
-
-  static async create(task: EvalTask, scripted = false) {
+  static async create(task: EvalTask) {
     const cwd = await mkdtemp(join(tmpdir(), 'agentbench-'));
     const paths = Object.keys(task.files);
     try {
@@ -256,9 +210,7 @@ export class Workspace {
       }
       await mkdir(join(cwd, 'node_modules'));
       await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
-      const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
-      if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker(true);
-      return workspace;
+      return new Workspace(cwd, paths, task.files['main.test.mjs']);
     } catch (error) {
       await rm(cwd, { recursive: true, force: true });
       throw error;
@@ -266,27 +218,7 @@ export class Workspace {
   }
 
   async close() {
-    try { await this.worker?.close(); }
-    finally { await rm(this.cwd, { recursive: true, force: true }); }
-  }
-
-  private useFastTests() {
-    return !!this.scripted && process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1';
-  }
-
-  private trustedSource(source: string) {
-    const task = this.scripted;
-    if (!task) return false;
-    if (source === task.files['main.mjs']) return true;
-    return (['baseline-grep-v1', 'ast-lsp-v2'] as const).some(config => {
-      let expected = task.files['main.mjs'];
-      for (const { match, replacement } of scriptedEdit(task.id, config).edits) {
-        const index = expected.indexOf(match);
-        if (index < 0 || expected.indexOf(match, index + 1) >= 0) return false;
-        expected = expected.slice(0, index) + replacement + expected.slice(index + match.length);
-      }
-      return source === expected;
-    });
+    await rm(this.cwd, { recursive: true, force: true });
   }
 
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
@@ -321,7 +253,7 @@ export class Workspace {
           if (!args.query) throw new Error('Query required');
           const matches: TraceTurn['context'] = [];
           for (const file of this.paths) {
-            const tree = searchTree(file, await read(file), this.scripted);
+            const tree = ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
             const visit = (node: ts.Node) => {
               if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) ||
                    ts.isVariableDeclaration(node) || ts.isFunctionExpression(node)) &&
@@ -337,16 +269,9 @@ export class Workspace {
         }
         case 'lsp_diagnostics': {
           const output = 'Node syntax check: no diagnostics in main.mjs';
-          let source: string | undefined;
-          try { source = await read('main.mjs'); }
+          try { await read('main.mjs'); }
           catch { unverifiedReasons.push('could not validate syntax-check source bytes'); }
-          if (source !== undefined && this.useFastTests() && this.trustedSource(source)) {
-            try {
-              compileFixture(source, 'main.mjs');
-              return ok(output);
-            } catch { /* Let the native ESM parser report errors. */ }
-          }
-          const result = await node(['--check', 'main.mjs'], this.cwd);
+          const result = await nativeSyntaxCheck(await realpath(this.cwd));
           return { ...result, output: result.exitCode === 0 && !result.output ? output : result.output };
         }
         case 'apply_edit': {
@@ -363,57 +288,14 @@ export class Workspace {
             diff: createTwoFilesPatch('a/' + args.file, 'b/' + args.file, before, after, '', '') };
         }
         case 'run_tests': {
-          let starterDag = false;
-          if (this.scripted) {
-            const [source, tests] = await Promise.all([read('main.mjs'), read('main.test.mjs')]);
-            const audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
-            starterDag = audited && this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
-            if (audited && this.useFastTests()) {
-              if (vmFixtures.has(this.scripted.id) && !starterDag) {
-                try {
-                  const result = await runFixture(source, tests);
-                  const records = reportRecords(), report = capture();
-                  for (const value of result.records) records.write(value);
-                  report.write(result.output);
-                  const c = report.close();
-                  return testResult(result.exitCode, result.exitCode === 0, c.prefix, '', '', c.digest ? '::' + c.digest : '',
-                    undefined, undefined, records, true);
-                }
-                catch { /* Unsupported fixture: use the native test runner. */ }
-              } else if (!starterDag) {
-                let testDir = this.cwd;
-                let parser: typeof parseImportSpecifiers | undefined;
-                if (this.scripted.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1' &&
-                    resolverSource.test(source) && resolverParse.test(source)) {
-                  testDir = await mkdtemp(join(this.cwd, 'prepared-'));
-                  await Promise.all([
-                    writeFile(join(testDir, 'main.mjs'), source.replace(resolverSource, '').replace(resolverParse,
-                      'return globalThis.fixtureImportSpecifiers(from, source).map(specifier => resolveImport(from, specifier, files));')),
-                    writeFile(join(testDir, 'main.test.mjs'), tests),
-                  ]);
-                  parser = parseImportSpecifiers;
-                }
-                const worker = this.worker ?? new TestWorker(true);
-                this.worker = undefined;
-                const stdout = captureStream(), stderr = captureStream(), report = capture();
-                const records = reportRecords();
-                let passed = false, complete = false;
-                let code: number;
-                try {
-                  code = await worker.run(join(testDir, 'main.test.mjs'), testTimeout, report.write,
-                    text => stderr.write(Buffer.from(text)), parser, value => { passed = value; complete = true; },
-                    { stdout: stdout.write, stderr: stderr.write }, records.write);
-                } finally {
-                  if (parser) await rm(testDir, { recursive: true, force: true });
-                }
-                const a = stdout.close(), b = stderr.close(), c = report.close();
-                return testResult(code, code === 0 && passed, c.prefix.trimEnd(), a.prefix, b.prefix,
-                  [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-                  a.invalidBytes, b.invalidBytes, records, complete);
-              }
-            }
+          // Apply the same preflight to every policy. Run only the staged files.
+          const tests = await readFile(join(this.cwd, 'main.test.mjs'));
+          if (this.tests === undefined || !tests.equals(Buffer.from(this.tests))) {
+            throw new Error('Fixture test bytes changed');
           }
-          return await nativeTests(this.cwd, starterDag);
+          if (this.paths.includes('main.mjs')) await read('main.mjs');
+          // Node resolves imported modules through symlinks before enforcing read permissions.
+          return await nativeTests(await realpath(this.cwd));
         }
       }
     };

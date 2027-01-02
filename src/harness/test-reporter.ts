@@ -7,7 +7,7 @@ import { inspect, types } from 'node:util';
 type Summary = Extract<TestEvent, { type: 'test:summary' }>['data'];
 export type ReportRecord = { result: string } | { canonical: string } | { unverified: string } | { authored: string };
 
-// The same module is embedded in loader-free workers and permission-limited children.
+// Embed the reporter in the permission-limited Node test process.
 const implementation = String.raw`
 const loadBuiltin = process.getBuiltinModule.bind(process);
 const nativeStack = Object.getOwnPropertyDescriptor(new Error(), 'stack');
@@ -73,18 +73,26 @@ function unsupportedBrand(value, keys) {
     return true;
   } catch { return false; }
 }
+// Inspect every live descriptor, including symbols, without building a second
+// descriptor map or enumerating each descriptor's fixed set of fields.
+const readDescriptor = Object.getOwnPropertyDescriptor;
 function unchangedPrototype(proto, table) {
   if (proto === null) return true;
   const original = table.get(proto);
   if (!original) return false;
   const [parent, before] = original;
   if (Reflect.getPrototypeOf(proto) !== parent) return false;
-  const after = Object.getOwnPropertyDescriptors(proto);
   const keys = Reflect.ownKeys(before);
-  return keys.length === Reflect.ownKeys(after).length && keys.every(key => Object.hasOwn(after, key) &&
-    Reflect.ownKeys(before[key]).length === Reflect.ownKeys(after[key]).length &&
-    Reflect.ownKeys(before[key]).every(field => Object.is(before[key][field], after[key][field]))) &&
-    unchangedPrototype(parent, table);
+  if (keys.length !== Reflect.ownKeys(proto).length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const a = before[key], b = readDescriptor(proto, key);
+    if (!b || a.enumerable !== b.enumerable || a.configurable !== b.configurable) return false;
+    if (Object.hasOwn(a, 'value')) {
+      if (!Object.hasOwn(b, 'value') || a.writable !== b.writable || !Object.is(a.value, b.value)) return false;
+    } else if (Object.hasOwn(b, 'value') || a.get !== b.get || a.set !== b.set) return false;
+  }
+  return unchangedPrototype(parent, table);
 }
 
 function isTestWrapper(value, proto) {
@@ -401,8 +409,8 @@ function escapeTap(text) {
     char === '#' ? '\\#' : JSON.stringify(char).slice(1, -1));
 }
 
-async function* renderTests(source, reportSummary, log, workspace, record = () => {}, extraPrototypes) {
-  const allowed = extraPrototypes ? new Map([...prototypes, ...extraPrototypes]) : prototypes;
+async function* renderTests(source, reportSummary, log, workspace, record = () => {}) {
+  const allowed = prototypes;
   yield 'TAP version 13\n';
   let rootDiagnostics = [];
   for await (const event of source) {
@@ -470,7 +478,7 @@ async function* renderTests(source, reportSummary, log, workspace, record = () =
 }
 `;
 
-export const reporterSource = `
+const reporterSource = `
   import { AssertionError } from 'node:assert';
   import { sep } from 'node:path';
   import { tap } from 'node:test/reporters';
@@ -478,24 +486,26 @@ export const reporterSource = `
   import { inspect, types } from 'node:util';
 ` + implementation;
 
-type PrototypeTable = ReadonlyMap<object, readonly [object | null, PropertyDescriptorMap, string]>;
-export const { renderTests, capturePrototypes } = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
-  implementation + '\nreturn { renderTests, capturePrototypes };')(tap, types, sep, pathToFileURL, inspect, AssertionError) as {
-  capturePrototypes: (constructors: Function[]) => PrototypeTable;
+export const { renderTests } = new Function('tap', 'types', 'sep', 'pathToFileURL', 'inspect', 'AssertionError',
+  implementation + '\nreturn { renderTests };')(tap, types, sep, pathToFileURL, inspect, AssertionError) as {
   renderTests: (
   source: AsyncIterable<TestEvent>, summary: (value: Summary) => void,
   log: (channel: 'stdout' | 'stderr', text: string) => void, workspace?: string, record?: (value: ReportRecord) => void,
-  extraPrototypes?: PrototypeTable,
   ) => AsyncIterable<string>;
 };
 
 export const childReporter = 'data:text/javascript,' + encodeURIComponent(reporterSource + String.raw`
   captureHeadersProbe();
-  import { writeSync } from 'node:fs';
+  import { readFileSync, writeSync } from 'node:fs';
+  // The reporter loads before the code under test, which shares this process.
+  // Consume the one-time key now and keep the original functions, so that code
+  // cannot write its own verdict to the record pipe.
+  const key = readFileSync(5, 'utf8');
+  const write = writeSync, stringify = JSON.stringify;
+  const send = value => write(4, key + stringify(value) + '\n');
   export default async function* (source) {
     for await (const chunk of renderTests(source, ({counts}) => {
-      writeSync(4, JSON.stringify(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0) + '\n');
-    }, (channel, message) => writeSync(channel === 'stdout' ? 1 : 2, message), process.cwd(),
-    value => writeSync(4, JSON.stringify(value) + '\n'))) writeSync(3, chunk);
+      send(counts.tests > 0 && counts.passed === counts.tests && counts.failed === 0);
+    }, (channel, message) => write(channel === 'stdout' ? 1 : 2, message), process.cwd(), send)) write(3, chunk);
   }
 `);

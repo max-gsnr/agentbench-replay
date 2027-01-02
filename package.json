@@ -5,11 +5,13 @@
   "type": "module",
   "engines": { "node": ">=22.12" },
   "scripts": {
+    "map": "node scripts/map.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "build": "tsc && npm run typecheck:web && vite build web",
     "typecheck:web": "tsc --noEmit -p web/tsconfig.json",
     "test": "node --import tsx --test tests/*.test.ts",
     "bench": "node --import tsx scripts/bench.ts",
+    "bench:paired": "node --import tsx scripts/bench-paired.ts",
     "cli": "tsx src/cli/index.ts",
     "serve": "npm run build && node dist/cli/index.js serve",
     "dev": "npm run serve",

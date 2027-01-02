@@ -1,0 +1,278 @@
+{
+  "node": "v24.16.0",
+  "os": "darwin",
+  "cpu": "Apple M5",
+  "parallelism": 10,
+  "warmupPairs": 1,
+  "trials": 25,
+  "sequential": {
+    "medianMs": {
+      "workers": 84.69791699999996,
+      "vm": 29.5068339999998
+    },
+    "medianPairedSpeedup": 2.859375427312144,
+    "vmWins": 25,
+    "samples": [
+      {
+        "workersFirst": true,
+        "workers": 85.30508299999997,
+        "vm": 33.43983300000002
+      },
+      {
+        "workersFirst": false,
+        "workers": 85.69383300000004,
+        "vm": 32.93391699999995
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.51466700000003,
+        "vm": 30.483332999999902
+      },
+      {
+        "workersFirst": false,
+        "workers": 84.69791699999996,
+        "vm": 29.39170799999988
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.68650000000002,
+        "vm": 31.336041999999907
+      },
+      {
+        "workersFirst": false,
+        "workers": 85.10799999999995,
+        "vm": 29.764541999999892
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.84112499999992,
+        "vm": 29.573499999999967
+      },
+      {
+        "workersFirst": false,
+        "workers": 84.315875,
+        "vm": 29.03791699999988
+      },
+      {
+        "workersFirst": true,
+        "workers": 84.43375000000015,
+        "vm": 31.547666000000163
+      },
+      {
+        "workersFirst": false,
+        "workers": 85.81629199999998,
+        "vm": 28.190458000000035
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.67770799999994,
+        "vm": 30.94116699999995
+      },
+      {
+        "workersFirst": false,
+        "workers": 84.97766599999977,
+        "vm": 28.25454200000013
+      },
+      {
+        "workersFirst": true,
+        "workers": 84.81870799999979,
+        "vm": 29.19420799999989
+      },
+      {
+        "workersFirst": false,
+        "workers": 85.57554100000016,
+        "vm": 27.437290999999732
+      },
+      {
+        "workersFirst": true,
+        "workers": 84.13558300000022,
+        "vm": 29.963166999999885
+      },
+      {
+        "workersFirst": false,
+        "workers": 84.98404200000004,
+        "vm": 28.848333999999795
+      },
+      {
+        "workersFirst": true,
+        "workers": 84.41374999999971,
+        "vm": 29.25933299999997
+      },
+      {
+        "workersFirst": false,
+        "workers": 83.9672499999997,
+        "vm": 34.68333299999995
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.31220800000028,
+        "vm": 29.296875
+      },
+      {
+        "workersFirst": false,
+        "workers": 84.26937499999985,
+        "vm": 28.704709000000094
+      },
+      {
+        "workersFirst": true,
+        "workers": 83.88029199999983,
+        "vm": 29.5068339999998
+      },
+      {
+        "workersFirst": false,
+        "workers": 87.2135000000003,
+        "vm": 28.881374999999935
+      },
+      {
+        "workersFirst": true,
+        "workers": 86.55074999999988,
+        "vm": 31.437916999999743
+      },
+      {
+        "workersFirst": false,
+        "workers": 86.2582910000001,
+        "vm": 28.873667000000296
+      },
+      {
+        "workersFirst": true,
+        "workers": 88.28091699999959,
+        "vm": 30.093916999999692
+      }
+    ]
+  },
+  "concurrent": {
+    "medianMs": {
+      "workers": 53.20016600000008,
+      "vm": 27.972541999999976
+    },
+    "medianPairedSpeedup": 1.8871573428838677,
+    "vmWins": 25,
+    "samples": [
+      {
+        "workersFirst": true,
+        "workers": 52.50183300000026,
+        "vm": 27.972541999999976
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.20016600000008,
+        "vm": 26.55037500000026
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.972667,
+        "vm": 28.68270799999982
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.6262499999998,
+        "vm": 28.41641699999991
+      },
+      {
+        "workersFirst": true,
+        "workers": 53.6215000000002,
+        "vm": 28.8701659999997
+      },
+      {
+        "workersFirst": false,
+        "workers": 52.38616600000023,
+        "vm": 27.79449999999997
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.10533300000043,
+        "vm": 30.996000000000095
+      },
+      {
+        "workersFirst": false,
+        "workers": 55.85949999999957,
+        "vm": 27.901582999999846
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.38208299999951,
+        "vm": 29.211833000000297
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.54704200000015,
+        "vm": 26.718791999999667
+      },
+      {
+        "workersFirst": true,
+        "workers": 54.09916599999997,
+        "vm": 27.791541999999936
+      },
+      {
+        "workersFirst": false,
+        "workers": 52.88875000000007,
+        "vm": 26.46808299999975
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.786292000000685,
+        "vm": 27.98174999999992
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.423499999999876,
+        "vm": 26.47454199999993
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.0020829999994,
+        "vm": 27.399250000000393
+      },
+      {
+        "workersFirst": false,
+        "workers": 54.10479099999975,
+        "vm": 26.90229199999976
+      },
+      {
+        "workersFirst": true,
+        "workers": 53.26916600000004,
+        "vm": 28.469750000000204
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.65858399999979,
+        "vm": 28.841834000000745
+      },
+      {
+        "workersFirst": true,
+        "workers": 53.90812499999993,
+        "vm": 28.061666999999943
+      },
+      {
+        "workersFirst": false,
+        "workers": 52.91258299999936,
+        "vm": 26.185709000000315
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.94008399999984,
+        "vm": 40.17475000000013
+      },
+      {
+        "workersFirst": false,
+        "workers": 51.60758299999998,
+        "vm": 28.881750000000466
+      },
+      {
+        "workersFirst": true,
+        "workers": 53.57016600000043,
+        "vm": 27.920916999999463
+      },
+      {
+        "workersFirst": false,
+        "workers": 53.50629200000003,
+        "vm": 27.38237499999923
+      },
+      {
+        "workersFirst": true,
+        "workers": 52.54591699999946,
+        "vm": 28.335041999999703
+      }
+    ]
+  }
+}

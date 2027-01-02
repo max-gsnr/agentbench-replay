@@ -1,0 +1,144 @@
+{
+  "cli": {
+    "summary": "Dispatch list-tasks, run, diff and serve. Check output paths before evaluating. Only --force can replace an explicit output file.",
+    "code": ["src/cli/index.ts#main", "src/harness/store.ts#requireUnusedRunPath"],
+    "tests": ["CLI refuses to clobber", "CLI subcommand help"],
+    "links": {"invokes": ["evaluation", "comparison"], "starts": ["api"], "uses": ["storage"]}
+  },
+  "fixtures": {
+    "summary": "Eight synthetic JavaScript repairs. Each fixture supplies main.mjs, unchanged main.test.mjs and replacement text. partialA and partialB encode intentional misses.",
+    "code": ["src/tasks/suite.ts#fixtures", "src/tasks/suite.ts#suite", "src/types.ts#EvalTask"],
+    "tests": ["suite is unique", "every complete fix"],
+    "links": {"supplies": ["scripted", "workspace"]}
+  },
+  "scripted": {
+    "summary": "baseline-grep-v1 searches lines and reads the source. ast-lsp-v2 retrieves declarations, reads tests and checks syntax. Both apply predetermined edits.",
+    "code": ["src/tasks/suite.ts#scriptedEdit", "src/harness/runner.ts#runTask"],
+    "resources": ["runs/baseline-grep-v1.json", "runs/ast-lsp-v2.json"],
+    "tests": ["recorded trajectories", "scripted pair reproduces"],
+    "links": {"uses": ["retrieval", "editing", "execution"]}
+  },
+  "provider": {
+    "summary": "The CLI requires --trust-provider-code for openai-compatible. The provider receives task details and prior turns. Up to ten model actions run serially, with a final test if needed.",
+    "code": ["src/harness/providers.ts#openAIProvider", "src/harness/providers.ts#decodeAction", "src/harness/runner.ts#runEval", "src/types.ts#ConfigId"],
+    "tests": ["equivalent reruns", "HTTP API lists"],
+    "links": {"uses": ["workspace", "native"], "reads": ["trace"]}
+  },
+  "evaluation": {
+    "summary": "Select unique tasks, run them one at a time in the requested order so tasks do not compete while their latency is recorded, and clean up each workspace. Successful edits invalidate earlier passes.",
+    "code": ["src/harness/runner.ts#configs", "src/harness/runner.ts#selectTasks", "src/harness/runner.ts#runEval", "src/harness/runner.ts#runTask"],
+    "tests": ["scripted pair reproduces", "equivalent reruns"],
+    "links": {"invokes": ["scripted"], "cliOnly": ["provider"], "creates": ["workspace", "trace"], "reads": ["fixtures"]}
+  },
+  "workspace": {
+    "summary": "Materialize fixture files in a temporary directory, link TypeScript, dispatch tool requests and remove temporary files on close.",
+    "code": ["src/harness/tools.ts#Workspace.create", "src/harness/tools.ts#Workspace.run", "src/harness/tools.ts#Workspace.close", "src/types.ts#ToolName"],
+    "tests": ["workspace tools retrieve", "native checks resolve", "every complete fix"],
+    "links": {"invokes": ["retrieval", "editing", "execution"]}
+  },
+  "retrieval": {
+    "summary": "list_files, read_file, grep_search and ast_chunk_search retain output and retrieved context. Every search parses the current workspace bytes.",
+    "code": ["src/harness/tools.ts#grep_search", "src/harness/tools.ts#ast_chunk_search", "src/harness/diff.ts#consistentGrepOutput"],
+    "tests": ["AST retrieval always", "recorded retrieval output"],
+    "links": {"supplies": ["trace"]}
+  },
+  "editing": {
+    "summary": "apply_edit requires one literal match in main.mjs and produces a unified patch. lsp_diagnostics checks syntax with node --check.",
+    "code": ["src/harness/tools.ts#apply_edit", "src/harness/tools.ts#lsp_diagnostics", "src/harness/tools.ts#nativeSyntaxCheck"],
+    "tests": ["workspace tools retrieve", "syntax errors reach", "syntax diagnostics distinguish"],
+    "links": {"supplies": ["trace"]}
+  },
+  "execution": {
+    "summary": "run_tests verifies the fixture test bytes, then starts a native Node test process. Every policy and task uses this path. Fixture identity never selects a different one.",
+    "code": ["src/harness/tools.ts#run_tests"],
+    "tests": ["every complete fix", "suite is unique"],
+    "links": {"invokes": ["native"]}
+  },
+  "native": {
+    "summary": "Spawn node --test with restricted filesystem reads, separate report and record pipes, a one-time key that authenticates reporter records, and a timeout. Scripted and provider code both take this route. Use an isolated environment for live runs.",
+    "code": ["src/harness/tools.ts#nativeTests", "src/harness/test-reporter.ts#childReporter", "src/harness/tools.ts#captureStream"],
+    "tests": ["tests run in a separate process", "code under test cannot forge", "workspace paths printed", "a hostile throw", "native checks resolve"],
+    "links": {"uses": ["reporting"]}
+  },
+  "reporting": {
+    "summary": "Render TAP and canonical records from test events, retain assertion details and flag incomplete capture. Shared reporter functions live inside a JavaScript template string.",
+    "code": ["src/harness/test-reporter.ts#renderTests", "src/harness/test-reporter.ts#describeFailure", "src/harness/test-reporter.ts#unchangedPrototype", "src/harness/test-reporter.ts#ReportRecord", "src/harness/tools.ts#reportRecords", "src/harness/tools.ts#testResult"],
+    "tests": ["reporter suppresses", "noisy test runs", "hostile failure graphs", "typed reporter text", "reporter rechecks prototype"],
+    "links": {"supplies": ["trace", "verification"]}
+  },
+  "trace": {
+    "summary": "EvalRun holds config and ordered TaskTrace objects. TraceTurn stores actions, context, output, optional patch and test evidence, tokens, estimated cost and latency.",
+    "code": ["src/types.ts#EvalRun", "src/types.ts#TaskTrace", "src/types.ts#TraceTurn", "src/harness/runner.ts#runTask"],
+    "tests": ["recorded trajectories", "partial test recordings"],
+    "links": {"supplies": ["storage", "comparison", "inspector"]}
+  },
+  "storage": {
+    "summary": "RunStore lists summaries and loads deep-frozen recordings from runs/ when filenames match IDs. CLI readRun parses directly. writeRun creates exclusively or atomically replaces on request.",
+    "code": ["src/harness/store.ts#RunStore", "src/harness/store.ts#readRun", "src/harness/store.ts#writeRun", "src/harness/diff.ts#freezeLoadedRecording", "src/types.ts#RunSummary"],
+    "tests": ["cached runs and summaries", "concurrent non-forced saves"],
+    "links": {"uses": ["cache"]}
+  },
+  "cache": {
+    "summary": "FileCache checks stat metadata and evicts old entries. HTTP responses reuse serialized bytes by input identity. Only deep-frozen store recordings qualify for turn validation memoization.",
+    "code": ["src/file-cache.ts#FileCache.get", "src/server/index.ts#ReplayResponses.send", "src/harness/diff.ts#validateImmutableTurns"],
+    "tests": ["file cache validates", "HTTP API lists", "recorded retrieval output"],
+    "links": {"uses": ["verification"]}
+  },
+  "comparison": {
+    "summary": "diffRuns pairs shared task IDs in A order and compares turns by array position. Pass outcomes and B minus A metrics are separate from trace equality and firstDivergence.",
+    "code": ["src/harness/diff.ts#diffRuns", "src/harness/diff.ts#compareTurns", "src/harness/diff.ts#sameTurn", "src/types.ts#TaskDiff", "src/types.ts#RunDiff"],
+    "tests": ["recorded trajectories", "three-valued replay", "bundled native TAP"],
+    "links": {"uses": ["verification", "cache"], "supplies": ["metrics", "inspector"]}
+  },
+  "verification": {
+    "summary": "An invalid or incomplete turn makes comparison unverified even with a known divergence. firstUnverified identifies the first gap. Legacy TAP normalization cannot supply missing metadata.",
+    "code": ["src/harness/diff.ts#captureUnverifiedReasons", "src/harness/diff.ts#turnUnverifiedReasons", "src/harness/diff.ts#sameTestOutput", "src/harness/tap.ts#stableTap", "src/types.ts#Comparison"],
+    "tests": ["malformed turn slots", "partial test recordings", "recorded retrieval output", "legacy replay rechecks"],
+    "links": {"supplies": ["inspector"]}
+  },
+  "api": {
+    "summary": "Local HTTP server serves web/dist, validates host and origin, handles GET /api/tasks, /api/runs, /api/runs/:id and /api/diff?a=&b=. POST /api/runs/trigger permits one scripted run at a time.",
+    "code": ["src/server/index.ts#createApp", "src/server/index.ts#validateApiRequest", "web/src/main.tsx#api"],
+    "tests": ["HTTP API lists"],
+    "links": {"invokes": ["evaluation", "comparison"], "uses": ["storage", "cache"], "reads": ["fixtures"]}
+  },
+  "replay": {
+    "summary": "React App selects recordings, loads a diff and both traces, synchronizes one-based turns with URL history and switches between Suite Overview and Time-Travel Diff.",
+    "code": ["web/src/main.tsx#App", "web/src/main.tsx#RunPicker", "web/src/replay-location.ts#readReplayLocation", "web/src/replay-location.ts#replayNavigationSearch", "web/src/provider.ts#providerLabel", "web/src/run-label.ts#runOptionLabel"],
+    "resources": ["web/src/styles.css", "web/vite.config.ts", "web/index.html", "web/tsconfig.json"],
+    "tests": ["replay URLs", "only view or task", "provider labels", "run labels"],
+    "links": {"uses": ["api", "rerun"], "displays": ["metrics", "inspector"]}
+  },
+  "metrics": {
+    "summary": "Overview filters outcomes and formats pass@1, average tokens, total cost, average latency and turns. A positive pass rate delta is favorable. Other measures favor decreases.",
+    "code": ["src/types.ts#Metrics", "src/harness/diff.ts#accumulate", "web/src/main.tsx#Overview", "web/src/metrics.ts#metricDirection", "web/src/metrics.ts#costDigits"],
+    "tests": ["metric deltas", "cost precision", "average deltas"],
+    "links": {"reads": ["trace"]}
+  },
+  "inspector": {
+    "summary": "The side-by-side turn inspector displays retrieved context, patch, output, cumulative usage and reasons a turn cannot be verified. Jump to Divergence uses the comparison result.",
+    "code": ["web/src/main.tsx#Inspector", "web/src/main.tsx#App", "src/harness/diff.ts#validTurn"],
+    "tests": ["replay compares full", "malformed turn slots"],
+    "links": {}
+  },
+  "rerun": {
+    "summary": "Live Re-run reuses the selected recording's scripted configuration and task IDs. An empty store defaults to AST. Live provider recordings cannot be rerun through the UI.",
+    "code": ["web/src/rerun.ts#rerunConfig", "web/src/main.tsx#rerun", "src/server/index.ts#createApp"],
+    "tests": ["web re-runs preserve", "web re-runs do not", "HTTP API lists"],
+    "links": {"selects": ["scripted"], "invokes": ["api"]}
+  },
+  "performance": {
+    "summary": "npm run bench times the scripted suites, tool operations, cached comparisons, storage and loopback HTTP. npm run bench:paired compares evidence, elapsed time and recorded agent latency against another checkout. Integrity outranks speed.",
+    "code": ["scripts/bench.ts#measure", "scripts/bench-paired.ts#sample", "src/harness/runner.ts#runScriptedPair"],
+    "resources": ["PERF_DECISION_LOG.md"],
+    "tests": ["scripted pair reproduces"],
+    "links": {"measures": ["evaluation", "storage", "comparison", "api"]}
+  },
+  "ontology": {
+    "summary": "npm run -s map combines these concepts with source declarations, imports and tests. Special indexing covers task IDs, tool cases and embedded reporter functions.",
+    "code": ["scripts/map.mjs#indexFile", "scripts/map.mjs#query", "scripts/map.mjs#pathBetween"],
+    "resources": ["docs/ontology.json", "docs/architecture.md", "AGENTS.md", "README.md", "package.json"],
+    "tests": ["code map links concepts", "code map finds directed paths"],
+    "links": {"indexes": ["fixtures", "workspace", "reporting"]}
+  }
+}
