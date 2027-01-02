@@ -141,7 +141,7 @@
   },
   "performance": {
     "summary": "npm run bench times sequential and concurrent suites, tool operations, cached comparisons, storage and loopback HTTP. Check the decision log for controls and measurement limits.",
-    "code": ["scripts/bench.ts#measure", "scripts/bench-ast-worker.ts#profileAstWorker", "src/harness/runner.ts#runScriptedPair"],
+    "code": ["scripts/bench.ts#measure", "scripts/bench-ast-worker.ts#profileAstWorker", "scripts/profile-workers.ts#instrument", "src/harness/runner.ts#runScriptedPair"],
     "resources": ["PERF_DECISION_LOG.md", "scripts/bench-baseline.json", "scripts/bench-iteration1.json"],
     "tests": ["concurrent scripted pair", "bundled VM runs"],
     "links": {"measures": ["evaluation", "worker", "storage", "comparison", "api"]}

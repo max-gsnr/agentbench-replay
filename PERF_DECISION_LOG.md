@@ -8,7 +8,7 @@ Reduce the time spent running, saving, loading, and comparing coding-agent evalu
 
 ## Before and after
 
-The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See Round 11 for the latest measurements and Rounds 1–10 for earlier audit results.
+The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See the final sections for current measurements and reproduction instructions. Rounds 1–11 cover earlier audits.
 
 ### Iteration 4 (prepare the AST resolver without loading TypeScript in its test worker)
 
@@ -804,3 +804,24 @@ These are measured costs and constraints of the retained design, not proofs of p
 | AST lookup and syntax checking | AST lookup **0.831986 ms** isolated (**0.545%** per lookup; **4.364%** extrapolated across eight serial calls); actual summed turns **40 ms** (**26.224%** of suite wall, including I/O/traversal/overlap). Diagnostics: **5 ms** summed; translated compile **0.004049 ms** | Existing in-process diagnostics plus isolated AST lookup measurement; tree reuse was not tested | Not demonstrably negligible, but the measured lookup is not all reusable parse time. Benchmark tree reuse only against repeated identical file bytes, with edit invalidation. |
 | Patch generation and comparison | Patch probe **0.023041 ms** (**0.015%** per patch; **0.272%** extrapolated across 18 serial patches); **27 ms** summed edit turns include I/O; recorded comparison **0.004866 ms** | Kept patch engine; representative probe is under 1% even with that extrapolation | Patch-only estimate is not a measurement of staging or edit I/O, nor a universal large-file bound. |
 | Store and HTTP | Warm get **0.028273 ms**; full HTTP get **0.557460 ms**; empty loopback **0.197555 ms** (**0.130%** for one request relative to a suite) | Existing caches retained; **0%** HTTP transport in benchmark suite execution (the dual suites call the harness directly) | Empty loopback includes client/server JS and does not isolate TCP; transport is relevant separately for the web API. |
+
+## Round 12 — measure actual bundled workers
+
+The handoff starts from `c8ce439` (Round 11). Commit `25a36f2` adds the agent guide, graph and two map tests without changing execution. Use `npm ci`, then `npm run -s map -- performance` for the relevant files. No API credentials, private fixtures or machine-local scripts are needed. Measurements here used Node 24.16.0 on Darwin 25.6.0 arm64, Apple M5, 10 available logical CPUs. On macOS we used `export TMPDIR="$(realpath "$TMPDIR")"` to match Node permission paths under /private/var.
+
+- **Baseline.** `npm run -s bench` on `25a36f2`, default settings. After one warmup, five samples gave median **88.147 ms** sequential and **66.534 ms** concurrent for the two complete scripted suites. [Full baseline samples](docs/performance/round-12-baseline.json). Ratios against the old Linux baseline in that output are cross-machine context only. For the historical 100× goal the budget is 20.455 ms sequential.
+- **Method.** Run `npm run -s bench:workers` for [worker samples](docs/performance/round-12-workers.json). The diagnostic CLI instruments only the certified data URL in its own process. It wraps synchronous reporter functions, uses shared counters outside the record stream, and restores the Worker binding. The production paths have no profiling hooks. Instrumented scripts have extra work and different compilation costs. Use the uninstrumented bench for suite wall time. One warmup and 11 measured sequential pairs used full tasks and real candidate edits. Each pair matched an uninstrumented control on every task and turn field except latency.
+- **Results.** Medians in milliseconds. Boot covers construction through the worker's first message wait. Test time starts at request receipt and includes reporting. Each baseline worker saw one failed deep equality assertion. JSON Patch checked two object brands. The resolver used arrays and checked zero. AST policy workers saw no failures.
+
+| Policy and task | Worker wall | Boot | Tests incl. report | Failure rendering | Brand probes | Of which Headers | Message verification | Encoding |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grep JSON Patch | 54.707 | 28.428 | 24.619 | 17.222 | 13.599 | 12.432 | 1.260 | 0.109 |
+| Grep resolver | 41.144 | 28.234 | 11.544 | 3.794 | 0 | 0 | 1.740 | 0.100 |
+| AST JSON Patch | 34.633 | 27.421 | 6.233 | 0 | 0 | 0 | 0 | 0 |
+| AST resolver | 34.602 | 27.137 | 6.523 | 0 | 0 | 0 | 0 | 0 |
+
+Worker lifetimes overlap. Failure rendering includes projection and encoding. Projection includes the brand and message checks. Do not sum these medians. Resolver parser wait was under 0.3 ms at the median for each policy.
+
+**Decision.** Prioritize fresh VM execution for the two remaining audited fixtures. Repeated worker startup dominates even for successful tasks, and cold Headers initialization dominates the JSON Patch failure. Keep the real clone, TypeScript parser, native strict assertions and brand checks. Require agreement with both the worker reference and native subprocess, including structured records, before adopting a change. Leave model and custom code on the existing subprocess path. The earlier VM attempt failed on cross-realm object and array prototypes.
+
+**Checks.** All 66 tests, build and typecheck passed at handoff with the macOS path workaround. The worker probe also passed strict standalone TypeScript checking. An independent native subprocess run compared equal for all 16 fresh scripted traces.
