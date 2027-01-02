@@ -154,9 +154,9 @@
   },
   "challenges": {
     "summary": "Use-case challenges with three difficulty levels: find-file, sort-files, writing, image and coding. Generated from a seed or loaded from a JSON file. Grading data is never sent to a model.",
-    "code": ["src/bench/generate.ts#generateChallenges", "src/bench/coding.ts#codingChallenges", "src/bench/custom.ts#loadChallenges", "src/bench/grade.ts#grade", "src/bench/types.ts#Challenge"],
+    "code": ["src/bench/generate.ts#generateChallenges", "src/bench/coding/index.ts#codingChallenges", "src/bench/coding/index.ts#Repair", "src/bench/custom.ts#loadChallenges", "src/bench/grade.ts#grade", "src/bench/types.ts#Challenge"],
     "resources": ["docs/benchmarks.md", "examples/my-tasks.json"],
-    "tests": ["generated file challenges", "the same seed gives", "custom challenges load", "grading is strict"],
+    "tests": ["generated file challenges", "the same seed gives", "custom challenges load", "coding has twenty", "grading is strict"],
     "links": {"reuses": ["fixtures"]}
   },
   "models": {

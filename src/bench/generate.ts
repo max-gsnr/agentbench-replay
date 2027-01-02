@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Difficulty, TaskType } from '../types.js';
-import { codingChallenges } from './coding.js';
+import { codingChallenges } from './coding/index.js';
 import { describeRule } from './grade.js';
 import { Picture, type Color } from './image.js';
 import type { Challenge, Rule } from './types.js';

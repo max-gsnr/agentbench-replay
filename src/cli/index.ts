@@ -1,7 +1,7 @@
 import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadChallenges } from '../bench/custom.js';
-import { generateChallenges } from '../bench/generate.js';
+import { generateChallenges, maxChallenges } from '../bench/generate.js';
 import { runBenchmark } from '../bench/run.js';
 import { difficulties, taskTypes, type Challenge } from '../bench/types.js';
 import { rankRuns, type Ranking } from '../harness/ranking.js';
@@ -35,7 +35,7 @@ function printRanking({ benchmark, rows }: Ranking) {
 
 async function bench(args: string[]) {
   const { values } = parseArgs({ args, options: {
-    type: { type: 'string' }, difficulty: { type: 'string' }, count: { type: 'string', default: '10' }, seed: { type: 'string', default: '1' }, tasks: { type: 'string' },
+    type: { type: 'string' }, difficulty: { type: 'string' }, count: { type: 'string' }, seed: { type: 'string', default: '1' }, tasks: { type: 'string' },
     model: { type: 'string', multiple: true }, 'base-url': { type: 'string' }, attempts: { type: 'string', default: '1' }, temperature: { type: 'string' },
     timeout: { type: 'string', default: '300' }, 'trust-model-code': { type: 'boolean' },
   } });
@@ -61,7 +61,7 @@ async function bench(args: string[]) {
     const type = taskTypes.find(item => item === values.type);
     if (!type) throw new Error('--type must be one of: ' + taskTypes.join(', '));
     if (!difficulty) throw new Error('Choose a --difficulty: ' + difficulties.join(', '));
-    challenges = generateChallenges(type, difficulty, number('count'), number('seed'));
+    challenges = generateChallenges(type, difficulty, values.count !== undefined ? number('count') : type === 'coding' ? maxChallenges : 10, number('seed'));
     name = type + ' · ' + difficulty + ' · ' + challenges.length + (challenges.length === 1 ? ' challenge' : ' challenges') + (type === 'coding' ? '' : ' · seed ' + number('seed'));
   }
   const store = new RunStore(resolve('runs')), runs = [];

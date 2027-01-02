@@ -7,12 +7,12 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { codingChallenges, easyFixes } from '../src/bench/coding.js';
+import { codingChallenges, repairs } from '../src/bench/coding/index.js';
 import { loadChallenges } from '../src/bench/custom.js';
 import { Folder } from '../src/bench/folder.js';
 import { generateChallenges } from '../src/bench/generate.js';
 import { challengeVersion, grade, normalizeAnswer } from '../src/bench/grade.js';
-import { parseAction, visibleReply } from '../src/bench/model.js';
+import { parseAction, parseCode, visibleReply } from '../src/bench/model.js';
 import { runBenchmark } from '../src/bench/run.js';
 import { difficulties, type Challenge, type Rule } from '../src/bench/types.js';
 import { diffRuns, turnUnverifiedReasons, validTurn } from '../src/harness/diff.js';
@@ -22,6 +22,7 @@ import { createApp } from '../src/server/index.js';
 import { scriptedEdit } from '../src/tasks/suite.js';
 import type { EvalRun } from '../src/types.js';
 
+const js = String.raw;
 type Body = { model: string; messages: { role: string; content: string | { text?: string }[] }[] };
 type Respond = (body: Body, prompt: string, step: number) => { status?: number; text?: string; raw?: string } | Promise<{ status?: number; text?: string; raw?: string }>;
 
@@ -63,9 +64,11 @@ function solver(challenges: Challenge[]): Respond {
       const folders = [...new Set(Object.values(expect.locations))], folder = folders[step - 2];
       return folder ? act('move_files', { folder, files: Object.keys(expect.locations).filter(name => expect.locations[name] === folder).map(name => 'Inbox/' + name) }) : act('submit');
     }
-    const edits = challenge.id in easyFixes ? [{ match: easyFixes[challenge.id][0], replacement: easyFixes[challenge.id][1] }]
+    const repair = repairs[challenge.difficulty].find(item => item.id === challenge.id);
+    const edits = repair ? [{ match: repair.source, replacement: repair.solution }]
       : scriptedEdit(challenge.id, challenge.id === 'semver-range-parser' ? 'baseline-grep-v1' : 'ast-lsp-v2').edits;
-    return edits[step - 1] ? act('apply_edit', { file: 'main.mjs', ...edits[step - 1] }) : act('submit');
+    const code = edits.slice(0, step).reduce((text, edit) => text.replace(edit.match, () => edit.replacement), challenge.files['main.mjs']);
+    return edits[step - 1] ? { text: 'Here is the fix.\n```js\n' + code.trimEnd() + '\n```' } : act('submit');
   };
 }
 
@@ -132,9 +135,11 @@ test('every task type and difficulty can be solved, and doing nothing never pass
   assert.ok(diffRuns(solved, skipped).tasks.every(task => !task.mixedScoring));
   assert.equal(rankRuns([skipped, solved]).rows[0].label, 'solver');
   // Coding requests must not contain the hidden tests.
-  for (const { expect } of codingChallenges('easy')) {
-    const assertion = (expect as { tests: string }).tests.split('\n')[3];
-    assert.ok(!JSON.stringify([...good.bodies, ...idle.bodies]).includes(JSON.stringify(assertion).slice(1, -1)));
+  const requests = JSON.stringify([...good.bodies, ...idle.bodies]);
+  for (const { expect } of challenges.filter(item => item.type === 'coding')) {
+    for (const line of (expect as { tests: string }).tests.split('\n').slice(3).filter(line => /assert/.test(line))) {
+      assert.ok(!requests.includes(JSON.stringify(line.trim()).slice(1, -1)), line);
+    }
   }
 });
 
@@ -206,7 +211,15 @@ test('grading is strict about content and lenient about formatting', () => {
   assert.ok(check({ kind: 'bullets', count: 2 }, 'a\n- b\n- c') && !check({ kind: 'bullets', count: 2 }, 'a - b - c'));
   assert.ok(check({ kind: 'sentence-words', max: 3 }, 'One two three. Four five!') && !check({ kind: 'sentence-words', max: 3 }, 'One two three four.'));
   assert.deepEqual(parseAction('x {not json} {"tool":"read_file","args":{"file":"a {b}"}} {"tool":"submit"}', ['read_file', 'submit']).args, { file: 'a {b}' });
+  assert.equal(parseAction(js`{"tool":"grep_search","args":{"query":"\d\n\\d"}}`, ['grep_search']).args.query, js`\d` + '\n' + js`\d`);
+  assert.throws(() => parseAction('{"tool": "submit", "args": {"a": 1,}}', ['submit']), /not valid JSON/);
   assert.equal(visibleReply('<think>still going'), '');
+  // Code arrives exactly as written, and JSON in a code block is still an action.
+  const code = js`export const f = text => text.replace(/^\?/, "\n{a}");` + '\n';
+  assert.equal(parseCode('Fix:\n```js\n' + code + '```\nDone.'), code);
+  assert.equal(parseCode('```json\n{"tool":"submit"}\n```'), undefined);
+  assert.equal(parseCode('```\n{"tool":"submit"}\n```'), undefined);
+  assert.throws(() => parseCode('```js\na\n```\n```js\nb\n```'), /exactly one/);
 });
 
 test('moving files cannot lose or overwrite any', () => {

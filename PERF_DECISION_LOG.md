@@ -1085,3 +1085,19 @@ Coverage of the chosen method dips to 91% when most attempts pass, so it is labe
 **Measurements.** [Eleven pairs](docs/performance/round-25-benchmarks-vs-round-24.json) against Round 24 (`36ff294`) on Node 24.16.0, Apple M5. Agent evidence is identical. AST minus Grep is +18.1 ms before and +18.0 ms after, and suite time is 1922 ms before and 1912 ms after. All 100 tests pass on Node 24.16.0 and 22.12.0. An earlier run alongside the local model had three test timeouts, which disappeared on an idle machine.
 
 **Still open.** Writing rules measure instruction following, not quality. Generated images and documents are simple. Coding has only 3 to 5 tasks per level, too few to separate similar models. The time limit for a reply is not part of the key, so use the same one for every model. A run that stops early must be started again.
+
+## Round 26 — twenty coding tasks per level
+
+**Goal.** Give each coding level enough tasks to be useful. Round 25 had four easy, five medium and three hard.
+
+**Change.** Each level now has 20 tasks, 48 of them new. Easy tasks have one mistake in a short function, medium tasks have several cases that interact, and hard tasks need a different algorithm or careful state. `bench --type coding` runs all 20 unless `--count` is lower.
+
+**Checked by running.** Each of the 52 repairs written for `bench` carries a full solution and a shortcut, which is a tempting fix that passes the visible tests. Tests run all of them: the broken module must fail both test sets, the solution must pass both, and the shortcut must pass the visible tests and fail the hidden ones. This caught a wrong expected value in a maze task. The eight original suite tasks are unchanged.
+
+**Code without JSON.** `qwen2.5-coder-14b` lost a medium task by sending nine edits in a row that were not valid JSON, because regular expressions such as `\d` need double escaping there. That measured escaping, not coding. Models now send the complete file as a code block. A backslash that JSON does not allow is read as a plain backslash, and errors name the first problem instead of the last.
+
+**Not comparable with Round 25.** The reply rules are now part of the benchmark key for tasks that use tools. Older coding, file finding and file sorting runs are ranked separately from new ones. Writing and image runs are unaffected.
+
+**Still open.** The levels are set by design, not measured. Calibration with the local model was stopped after three tasks because of the JSON problem, and the second attempt failed because the computer was asleep. Twenty tasks show large gaps only. The tasks are public in this repository, so a model trained on them would score too well.
+
+**Tests.** All 104 tests passed on Node 24.16.0, but not in one run. The computer slept during the full run and three tests timed out. They passed when rerun while it was awake. The suite has not been run on Node 22.12.0 for this round. No paired timing was done, because the eight suite tasks and their harness did not change.

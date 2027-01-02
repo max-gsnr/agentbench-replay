@@ -4,7 +4,7 @@ import { Workspace } from '../harness/tools.js';
 import type { Benchmark, EvalRun, TaskTrace, TaskType, ToolName, TraceTurn } from '../types.js';
 import { Folder } from './folder.js';
 import { challengeVersion, grade } from './grade.js';
-import { modelClient, parseAction, RejectedRequest, ReplyTimeout, visibleReply, type Message, type ModelOptions } from './model.js';
+import { modelClient, parseAction, parseCode, RejectedRequest, ReplyTimeout, visibleReply, type Message, type ModelOptions } from './model.js';
 import type { Challenge } from './types.js';
 
 const toolHelp: Partial<Record<ToolName, string>> = {
@@ -12,14 +12,17 @@ const toolHelp: Partial<Record<ToolName, string>> = {
   read_file: 'read_file {"file": "path"} - read one file',
   grep_search: 'grep_search {"query": "text"} - find lines inside files that contain exactly this text (upper or lower case, no patterns; file names are not searched)',
   move_files: 'move_files {"files": ["path", "path"], "folder": "Folder"} - move one or more files into a folder',
-  apply_edit: 'apply_edit {"file": "main.mjs", "match": "old text", "replacement": "new text"} - replace text that occurs exactly once',
   run_tests: 'run_tests {} - run the tests in main.test.mjs, which cannot be changed',
 };
 const browse: ToolName[] = ['list_files', 'read_file', 'grep_search'];
 /** Types without tools are answered with one plain reply, so JSON skills do not affect them. */
 const toolsFor: Record<TaskType, ToolName[]> = {
-  'find-file': browse, 'sort-files': [...browse, 'move_files'], coding: [...browse, 'apply_edit', 'run_tests'], writing: [], image: [],
+  'find-file': browse, 'sort-files': [...browse, 'move_files'], coding: [...browse, 'run_tests'], writing: [], image: [],
 };
+/** Code is sent as plain text, because escaping it for JSON would be a test of its own. */
+const codeHelp = 'To change main.mjs, reply with its complete new content in one ```js code block and no JSON.';
+/** Part of the benchmark's identity. Raise it when the same reply would be understood differently. */
+const replyRules = 2;
 const maxToolOutput = 12_000;
 
 function instructions({ type, prompt, maxTurns }: Challenge) {
@@ -28,7 +31,7 @@ function instructions({ type, prompt, maxTurns }: Challenge) {
   const submit = type === 'find-file' ? 'submit {"answer": "your answer"} - finish with your answer' : 'submit {} - finish';
   return 'Complete the task by using tools, one per reply. Reply with only a JSON object: {"thought": "short reason", "tool": "name", "args": {}}\n\nTools:\n' +
     [...tools.map(tool => toolHelp[tool]), submit].map(line => '- ' + line).join('\n') +
-    '\n\nYou have at most ' + maxTurns + ' replies.' + (type === 'coding' ? ' Fix the behavior in general. Further tests with other inputs decide the result.' : '') +
+    (type === 'coding' ? '\n\n' + codeHelp : '') + '\n\nYou have at most ' + maxTurns + ' replies.' + (type === 'coding' ? ' Fix the behavior in general. Further tests with other inputs decide the result.' : '') +
     '\n\nTask: ' + prompt;
 }
 
@@ -67,7 +70,9 @@ async function attempt(challenge: Challenge, ask: Ask, started: { value: boolean
       }
       let output: string;
       try {
-        const action = parseAction(visible, tools), start = performance.now();
+        const code = workspace && parseCode(visible), start = performance.now();
+        const action = code ? { tool: 'apply_edit' as const, thought: visible.slice(0, visible.indexOf('```')).trim().slice(0, 1000),
+          args: { file: 'main.mjs', match: (await workspace.run('read_file', { file: 'main.mjs' })).output, replacement: code } } : parseAction(visible, tools);
         if (action.tool === 'submit') {
           answer = action.args.answer;
           done = true;
@@ -78,7 +83,7 @@ async function attempt(challenge: Challenge, ask: Ask, started: { value: boolean
           output = (result.exitCode ? 'Error: ' : '') + (result.output || '(no output)');
         }
       } catch (error) {
-        output = 'Error: ' + (error as Error).message + '. Reply with only {"thought": "...", "tool": "...", "args": {}}.';
+        output = 'Error: ' + (error as Error).message + '. Reply with only {"thought": "...", "tool": "...", "args": {}}.' + (workspace ? ' ' + codeHelp : '');
         turn('invalid_reply', {}, visible.slice(0, 1000), { output, exitCode: 1 }, reply.latencyMs, tokens);
       }
       messages.push({ role: 'assistant', content: visible || '(empty)' }, { role: 'user', content: output.length > maxToolOutput ? output.slice(0, maxToolOutput) + '\n[cut off]' : output });
@@ -109,7 +114,7 @@ async function attempt(challenge: Challenge, ask: Ask, started: { value: boolean
 
 /** The key covers all that a model is told and how it is graded, so runs rank together only if both were the same. */
 export function describeBenchmark(challenges: Challenge[], name: string): Benchmark {
-  const digest = createHash('sha256').update(JSON.stringify(challenges.map(item => [item.id, challengeVersion(item), instructions(item)]))).digest('hex').slice(0, 10);
+  const digest = createHash('sha256').update(JSON.stringify(challenges.map(item => [item.id, challengeVersion(item), instructions(item), ...(toolsFor[item.type].length ? [replyRules] : [])]))).digest('hex').slice(0, 10);
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'custom';
   return { key: slug + '-' + digest, name, challenges: challenges.length };
 }
