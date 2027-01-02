@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestEvent } from 'node:test/reporters';
-import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runFixture } from '../src/harness/fixture-vm.js';
@@ -349,4 +349,16 @@ test('second', () => { assert.equal(globalThis.previous, undefined); globalThis.
   for (const body of ['async () => {}', '() => Promise.reject(Error("late"))']) {
     await assert.rejects(runFixture('', "import test from 'node:test';\ntest('async', " + body + ');', options), /Unsupported/);
   }
+});
+
+test('scripted workspace cleanup handles unexpected directories and repeated close', async () => {
+  const workspace = await Workspace.create(suite[0], true);
+  const { cwd } = workspace as unknown as { cwd: string };
+  try {
+    await mkdir(join(cwd, 'extra'));
+    await writeFile(join(cwd, 'extra', 'file'), 'leftover');
+    await rm(join(cwd, 'main.mjs'));
+  } finally { await workspace.close(); }
+  await assert.rejects(readdir(cwd), { code: 'ENOENT' });
+  await workspace.close();
 });

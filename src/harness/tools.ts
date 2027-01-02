@@ -3,7 +3,9 @@ import { isUtf8 } from 'node:buffer';
 import { createInterface } from 'node:readline';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFile as readCallback, writeFile as writeCallback } from 'node:fs';
+import { promisify } from 'node:util';
+import { mkdtemp, mkdir, open, realpath, rm, rmdir, symlink, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -16,6 +18,8 @@ import { scriptedEdit, suite } from '../tasks/suite.js';
 import { TestWorker } from './test-worker.js';
 import { childReporter, type ReportRecord } from './test-reporter.js';
 
+const readFile = promisify(readCallback);
+const writeFile = promisify(writeCallback);
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
 const testTimeout = 5000;
 const outputLimit = 48_000;
@@ -269,7 +273,18 @@ export class Workspace {
 
   async close() {
     try { await this.worker?.close(); }
-    finally { await rm(this.cwd, { recursive: true, force: true }); }
+    finally { await this.removeFiles(); }
+  }
+
+  private async removeFiles() {
+    // A VM-only workspace usually contains just two known files. Avoid a
+    // recursive directory walk, but handle unexpected leftovers and retries.
+    if (this.scripted && !this.dependency) {
+      await Promise.allSettled(this.paths.map(file => unlink(join(this.cwd, file))));
+      try { await rmdir(this.cwd); return; }
+      catch { /* Fall through to the regular cleanup. */ }
+    }
+    await rm(this.cwd, { recursive: true, force: true });
   }
 
   // The VM calls the host parser directly. Only native module loading needs

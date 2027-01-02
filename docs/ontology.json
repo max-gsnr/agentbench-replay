@@ -32,8 +32,8 @@
   },
   "workspace": {
     "summary": "Materialize fixture files in a temporary directory, link TypeScript when native module loading needs it, dispatch tool requests and remove temporary files on close.",
-    "code": ["src/harness/tools.ts#Workspace.create", "src/harness/tools.ts#Workspace.linkTypeScript", "src/harness/tools.ts#Workspace.run", "src/harness/tools.ts#Workspace.close", "src/types.ts#ToolName"],
-    "tests": ["workspace tools retrieve", "uncertified bytes", "scripted resolver can fall back"],
+    "code": ["src/harness/tools.ts#Workspace.create", "src/harness/tools.ts#Workspace.linkTypeScript", "src/harness/tools.ts#Workspace.run", "src/harness/tools.ts#Workspace.close", "src/harness/tools.ts#Workspace.removeFiles", "src/types.ts#ToolName"],
+    "tests": ["workspace tools retrieve", "uncertified bytes", "scripted resolver can fall back", "scripted workspace cleanup"],
     "links": {"invokes": ["retrieval", "editing", "execution"]}
   },
   "retrieval": {
