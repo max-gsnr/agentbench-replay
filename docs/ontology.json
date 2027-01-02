@@ -44,7 +44,7 @@
   },
   "editing": {
     "summary": "apply_edit requires one literal match in main.mjs and produces a unified patch. lsp_diagnostics checks syntax via fixture compilation or node --check.",
-    "code": ["src/harness/tools.ts#apply_edit", "src/harness/tools.ts#lsp_diagnostics", "src/harness/tools.ts#node"],
+    "code": ["src/harness/tools.ts#apply_edit", "src/harness/tools.ts#lsp_diagnostics", "src/harness/tools.ts#nativeSyntaxCheck"],
     "tests": ["workspace tools retrieve", "scripted syntax diagnostics", "syntax diagnostics distinguish"],
     "links": {"supplies": ["trace"]}
   },
@@ -69,7 +69,7 @@
   "native": {
     "summary": "Spawn node --test with restricted filesystem reads, separate report and record pipes, and a timeout. Provider code always takes this route. Use an isolated environment for live runs.",
     "code": ["src/harness/tools.ts#nativeTests", "src/harness/test-reporter.ts#childReporter", "src/harness/tools.ts#captureStream"],
-    "tests": ["uncertified bytes", "a hostile throw"],
+    "tests": ["uncertified bytes", "a hostile throw", "native checks resolve"],
     "links": {"uses": ["reporting"]}
   },
   "reporting": {

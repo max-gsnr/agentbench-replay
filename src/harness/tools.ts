@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { isUtf8 } from 'node:buffer';
 import { createInterface } from 'node:readline';
-import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -198,60 +199,45 @@ function workspaceSegments(text: string, cwd: string) {
   return text.includes(cwd) ? text.split(cwd) : undefined;
 }
 
-function node(args: string[], cwd: string): Promise<Result> {
-  return new Promise(resolve => {
-    const child = spawn(process.execPath, args, {
+async function nativeSyntaxCheck(cwd: string): Promise<Result> {
+  // On macOS Node 22 can exit before a pipe drains, silently losing all but
+  // 8192 bytes. A file descriptor receives synchronous diagnostics on exit.
+  const path = join(cwd, '.syntax-' + randomUUID());
+  const file = await open(path, 'wx+', 0o600);
+  try {
+    const child = spawn(process.execPath, ['--check', 'main.mjs'], {
       cwd,
       env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', file.fd, file.fd],
     });
-    let output = '';
-    let invalid = false;
-    let truncated = false;
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
-    const collect = (text: string) => {
-      truncated ||= output.length + text.length > outputLimit;
-      if (output.length < outputLimit) output += text.slice(0, outputLimit - output.length);
+    let code: number | null;
+    try { [code] = await once(child, 'close'); }
+    catch (error) {
+      return { output: (error as Error).message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] };
+    } finally { clearTimeout(timer); }
+
+    const stream = captureStream();
+    for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) stream.write(chunk);
+    const { prefix, digest, invalidBytes } = stream.close();
+    const outputSegments = workspaceSegments(prefix, cwd) ?? (prefix || code !== 0 ? [prefix] : undefined);
+    const unverifiedReasons = [
+      ...(digest ? ['syntax-check output truncated'] : []),
+      ...(invalidBytes ? ['syntax-check output contains undecodable bytes'] : []),
+      ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
+    ];
+    return {
+      output: (outputSegments?.join('<workspace>') ?? prefix).trimEnd() +
+        (digest ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
+      exitCode: timedOut ? 124 : code ?? 1,
+      ...(outputSegments && { outputSegments }),
+      ...(unverifiedReasons.length && { unverifiedReasons }),
     };
-    const decoders = [child.stdout, child.stderr].map(stream => {
-      const decoder = new StringDecoder('utf8');
-      const validator = new TextDecoder('utf-8', { fatal: true });
-      stream.on('data', (bytes: Buffer) => {
-        if (!invalid) {
-          try { validator.decode(bytes, { stream: true }); } catch { invalid = true; }
-        }
-        collect(decoder.write(bytes));
-      });
-      return () => {
-        if (!invalid) {
-          try { validator.decode(); } catch { invalid = true; }
-        }
-        collect(decoder.end());
-      };
-    });
-    child.on('error', error => {
-      clearTimeout(timer);
-      resolve({ output: error.message, exitCode: 1, unverifiedReasons: ['syntax-check subprocess failed to start'] });
-    });
-    child.on('close', code => {
-      clearTimeout(timer);
-      for (const finish of decoders) finish();
-      const outputSegments = workspaceSegments(output, cwd) ?? (output || code !== 0 ? [output] : undefined);
-      const unverifiedReasons = [
-        ...(truncated ? ['syntax-check output truncated'] : []),
-        ...(invalid ? ['syntax-check output contains undecodable bytes'] : []),
-        ...(timedOut ? ['syntax check timed out'] : code === null ? ['syntax check terminated without an exit code'] : []),
-      ];
-      resolve({
-        output: (outputSegments?.join('<workspace>') ?? output).trimEnd() +
-          (truncated ? '\n[output truncated]' : '') + (timedOut ? '\n[command timed out]' : ''),
-        exitCode: timedOut ? 124 : code ?? 1,
-        ...(outputSegments && { outputSegments }),
-        ...(unverifiedReasons.length && { unverifiedReasons }),
-      });
-    });
-  });
+  } finally {
+    try { await file.close(); }
+    finally { await rm(path, { force: true }); }
+  }
 }
 
 export class Workspace {
@@ -359,7 +345,7 @@ export class Workspace {
               return ok(output);
             } catch { /* Let the native ESM parser report errors. */ }
           }
-          const result = await node(['--check', 'main.mjs'], this.cwd);
+          const result = await nativeSyntaxCheck(await realpath(this.cwd));
           return { ...result, output: result.exitCode === 0 && !result.output ? output : result.output };
         }
         case 'apply_edit': {
@@ -429,7 +415,8 @@ export class Workspace {
               }
             }
           }
-          return await nativeTests(this.cwd, starterDag);
+          // Node resolves imported modules through symlinks before enforcing read permissions.
+          return await nativeTests(await realpath(this.cwd), starterDag);
         }
       }
     };

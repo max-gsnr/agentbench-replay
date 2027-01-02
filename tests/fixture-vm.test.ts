@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestEvent } from 'node:test/reporters';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runFixture } from '../src/harness/fixture-vm.js';
@@ -250,4 +250,34 @@ test('fixture adapters keep clone identity and array prototypes local and reject
   await assert.rejects(runFixture(source,
     "import test from 'node:test';\ntest('parser', () => fixtureImportSpecifiers('x', ''));",
     () => { throw Error('parser failed'); }), /Retry fixture/);
+});
+
+test('native checks resolve symlinked temporary roots and clean up diagnostics', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const parent = await mkdtemp(join(tmpdir(), 'agentbench-link-'));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const link = join(parent, 'alias');
+  const target = await mkdtemp(join(parent, 'target-'));
+  await symlink(target, link, 'dir');
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = link;
+  try {
+    const workspace = await Workspace.create(suite[0]);
+    try {
+      const result = await workspace.run('run_tests', {});
+      assert.match(result.output, /AssertionError/);
+      assert.doesNotMatch(result.output, /ERR_ACCESS_DENIED/);
+      await workspace.run('apply_edit', { file: 'main.mjs', match: 'return entry.value;', replacement: 'return (' });
+      const diagnostic = await workspace.run('lsp_diagnostics', {});
+      assert.match(diagnostic.output, /<workspace>.*main.mjs/);
+      assert.match(diagnostic.output, /SyntaxError/);
+      assert.ok(diagnostic.outputSegments && diagnostic.outputSegments.length > 1);
+      const files = await readdir(parent, { recursive: true });
+      assert.ok(!files.some(file => file.includes('.syntax-')));
+    } finally { await workspace.close(); }
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
 });
