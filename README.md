@@ -43,8 +43,10 @@ Run `npm run bench` after installing dependencies. It times both scripted suites
 
 ## Architecture
 
+See the [architecture walkthrough and code map](docs/architecture.md) for the execution flow and searchable ontology. After installing dependencies, run `npm run -s map` to list concepts or `npm run -s map -- comparison` to find the relevant source, tests and connected concepts.
+
 - `src/tasks/`: synthetic starter files and unchanged Node test fixtures; the scripted policies carry predetermined candidate patches.
-- `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and real `node --test` results. Traces are saved as JSON; the comparison engine aligns tasks by ID and turns by step number.
+- `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and fixture tests run in a VM, worker or Node subprocess. Traces are saved as JSON. The comparison engine aligns shared tasks by ID and turns by array position.
 - `src/server/` and `web/`: local HTTP API with a React/Vite interface; the server binds to loopback by default.
 - `tests/`: fixture, tool, replay, comparison, and HTTP integration tests. Run `npm test` and `npm run build` locally.
 

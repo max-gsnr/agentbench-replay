@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.12" },
   "scripts": {
+    "map": "node scripts/map.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "build": "tsc && npm run typecheck:web && vite build web",
     "typecheck:web": "tsc --noEmit -p web/tsconfig.json",
