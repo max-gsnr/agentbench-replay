@@ -6,6 +6,8 @@
 
 Reduce the time spent running, saving, loading, and comparing coding-agent evaluations without changing fixture outcomes, weakening the boundary for model-generated code, or serving stale on-disk recordings. The target was **100×** and was not reached. The measured suite workload is two direct harness calls over unchanged scripted edits and fixtures, not CLI startup, saving, UI, HTTP, or live-provider execution. The serial historical baseline and current parallel fast paths perform different execution and isolation work even when results match. These are elapsed-time measurements, not CPU, energy, or memory savings.
 
+**Latest handoff.** [Round 19](#round-19--same-machine-verification-and-handoff) records the fresh-clone results, raw samples and reproducible comparisons. The two suites ran 4.09× faster sequentially than Round 11 and 67.34× faster than the original revision on the same host.
+
 ## Before and after
 
 The Iteration 1–4 sections below preserve historical decisions and single-session observations, **not current benchmarks or guaranteed values**. Values not replicated by the independent audit (including the exploratory I1 variants and persistent-worker cutoff) are historical observations only. See the final sections for current measurements and reproduction instructions. Rounds 1–11 cover earlier audits.
@@ -895,3 +897,41 @@ All 16 ordinary scripted attempts now use a parent-side parser or do not need Ty
 **Alternatives.** Promisified I/O alone showed 1.043× sequential and 1.067× concurrent paired medians in an exploratory run. Starting all writes at once instead of preserving staged write order showed 1.036× and 1.048× versus the same reference. That additional change was dropped.
 
 **Measurements.** Round 15 recipe with reference `2a080db` on Node 24.16.0. [Final pairs](docs/performance/round-18-paired.json) show 21.807 → **19.815 ms** sequential (1.098× paired, 23/25) and 20.343 → **18.206 ms** concurrent (1.107× paired, 22/25). Typecheck, graph and cleanup regression passed. The sequential candidate ranged from 17.541 to 41.707 ms, with 18/25 below the historical 20.455 ms budget. A median below that budget on a different machine cannot establish a 100× speedup. Recheck from a clean clone against the original pre-optimization harness on the same host.
+
+## Round 19 — same-machine verification and handoff
+
+The harness under test is `737d8f7` cloned from GitHub with `npm ci`. The Round 19 comparison script adds an explicit mode for the original benchmark. There are no further execution changes. Host details match Round 12, Node 24.16.0 on Darwin arm64, Apple M5, 10 available logical CPUs. These runs time two full eight-task scripted evaluations from the harness API. They exclude app startup, HTTP, storage, the UI and live providers. Times are elapsed milliseconds. Speed is the median of each reference/candidate pair's ratio.
+
+| Reference and schedule | Reference median | Candidate median | Paired speedup | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| [Round 11](docs/performance/round-19-round11.json) `c8ce439`, sequential | 87.165 | 21.369 | **4.089×** | 25/25 |
+| Round 11, concurrent | 61.326 | 21.069 | **2.906×** | 25/25 |
+| [Original](docs/performance/round-19-original.json) `2e727bc`, sequential | 1600.124 | 23.200 | **67.344×** | 11/11 |
+
+[Standalone samples](docs/performance/round-19-standalone.json) measured 22.171 ms sequential and 19.824 ms concurrent. The historical Linux baseline embedded in the standalone output is from another host. Its ratios are unsuitable for deciding whether this machine achieved 100×. A 100× reduction from the remeasured original median requires about **16.0 ms** sequential on this host. That goal remains open. The Round 18 result below 20.455 ms did not repeat in the final sequential cohorts.
+
+**Correctness controls.** Each cohort starts with one warmup pair and alternates reference-first and candidate-first order. The modern comparison requires identical task and turn fields except latency, including tokens, costs, patches, outputs, verification reasons and structured test records. It asserts 5/8 and 7/8, eight verified differences and first divergence at turn 2. The original reporter predates structured evidence and emits timing lines. Its comparison checks task IDs, titles, pass flags, turn order, action summaries, tool names and arguments, context, patches, exit codes, test status, non-test output and both TAP result lines. Timing, cost, token estimates and full test diagnostic text are excluded only for this historical comparison. It is expected to be unverified. The original used sequential task scheduling and native processes. Today's audited scripted execution uses different isolation and scheduling. No performance inference about executing arbitrary code follows from these numbers.
+
+### Reproduce from GitHub
+
+Use a full clone of the branch or its merged history with access to the named commits. Run the following in a fresh checkout. The comparison loads code from each reference directory, so use trusted checkouts. On macOS, the original and Round 11 revisions need the canonical temporary path. The current revision runs without the workaround.
+
+```sh
+npm ci
+npm run -s map -- --check
+npm run typecheck
+npm run build
+npm test
+git worktree add --detach ../agentbench-round11 c8ce439
+git worktree add --detach ../agentbench-original 2e727bc
+npm ci --prefix ../agentbench-round11
+npm ci --prefix ../agentbench-original
+if [ "$(uname)" = Darwin ]; then export TMPDIR="$(realpath "$TMPDIR")"; fi
+npm run -s bench:paired -- ../agentbench-round11
+npm run -s bench:paired -- ../agentbench-original --original
+npm run -s bench
+```
+
+The clean clone passed all **73 tests** on both Node 22.12.0 and 24.16.0, plus graph validation, typecheck and build. The fresh-clone tests used the default temporary path. Neither bundled recording changed. No live provider was called.
+
+**Next experiment.** Measure how much time fresh context creation, pre-execution prototype snapshots, VM invocation and asynchronous file operations contribute to actual suite wall time. Compare serial and concurrent schedules separately. Keep the native parity tests, fresh per-task state and post-edit reads. Compare against `737d8f7` using the Round 15 recipe and retain the original checkout as the long-term control.

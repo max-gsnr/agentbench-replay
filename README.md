@@ -43,6 +43,8 @@ Run `npm run bench` after installing dependencies. It times both scripted suites
 
 Use `npm run bench:paired` for alternating worker versus VM suite measurements with trace checks, or `npm run bench:workers` for instrumented worker phases. Set `AGENTBENCH_FIXTURE_WORKERS=1` to run JSON Patch and the AST resolver in their former single-use workers. Set `AGENTBENCH_SUBPROCESS_TESTS=1` for native fixture execution.
 
+The [same-machine benchmark and handoff](PERF_DECISION_LOG.md#round-19--same-machine-verification-and-handoff) includes the raw samples and commands for comparing this checkout with earlier revisions.
+
 ## Architecture
 
 See the [architecture walkthrough and code map](docs/architecture.md) for the execution flow and searchable ontology. After installing dependencies, run `npm run -s map` to list concepts or `npm run -s map -- comparison` to find the relevant source, tests and connected concepts.

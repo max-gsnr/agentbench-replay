@@ -15,6 +15,10 @@ The map reads the current checkout. If dependencies are unavailable, read
 [docs/ontology.json](docs/ontology.json) directly. Update its concept links, symbol references
 and unique test title prefixes when changing these relationships. Check with `npm run -s map -- --check`.
 
+## Continuing performance work
+
+Read the [latest measurements and reproduction commands](PERF_DECISION_LOG.md#round-19--same-machine-verification-and-handoff). The current execution reference is `737d8f7`. Keep the original `2e727bc` as a separate long-term control. Measure one change at a time, append the decision and checks to the log, and retain raw samples in `docs/performance/`. The paired benchmark accepts a path to another trusted checkout with dependencies installed.
+
 ## Working conventions
 
 - Use `npm test` and `npm run build` for full verification. For focused tests use e.g. `node --import tsx --test tests/harness.test.ts`.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { availableParallelism, cpus } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,15 +9,28 @@ import type { EvalRun } from '../src/types.js';
 
 // Optionally compare the same schedule against a separate trusted checkout.
 const checkout = process.argv[2];
+const original = process.argv[3] === '--original';
+assert.ok(process.argv.length <= 3 || process.argv.length === 4 && original, 'Expected [checkout [--original]]');
+const revision = checkout ? execFileSync('git', ['-C', checkout, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim() : undefined;
+if (original) assert.equal(revision, '2e727bce78c57ce82a1a50476d77c30dea2e8cea', 'Expected the original harness');
 const referenceRunner: typeof current = checkout
   ? await import(pathToFileURL(resolve(checkout, 'src/harness/runner.ts')).href)
   : current;
-const trials = 25;
+const trials = original ? 11 : 25;
 for (const key of ['AGENTBENCH_SUBPROCESS_TESTS', 'AGENTBENCH_COLD_TEST_WORKERS', 'AGENTBENCH_WORKER_TYPESCRIPT']) {
   assert.notEqual(process.env[key], '1', 'Unset ' + key + ' before measuring');
 }
 
 function evidence({ tasks }: EvalRun) {
+  // The original native reporter included timings in TAP, changing output,
+  // token estimates and cost. Compare shared evidence only in this explicit mode.
+  if (original) return tasks.map(({ taskId, title, passed, turns }) => ({
+    taskId, title, passed, turns: turns.map(({ step, thought, context, tool, exitCode, diff, testStatus, output }) => {
+      const result = tool.name === 'run_tests' ? output.match(/^(?:not )?ok \d+ - .*$/gm) : output;
+      if (tool.name === 'run_tests') assert.equal(result?.length, 2);
+      return { step, thought, context, tool, exitCode, diff, testStatus, result };
+    }),
+  }));
   return tasks.map(({ latencyMs, turns, ...task }) => ({
     ...task, turns: turns.map(({ latencyMs, ...turn }) => turn),
   }));
@@ -33,7 +47,8 @@ async function sample(isReference: boolean, concurrent: boolean) {
   assert.deepEqual(runs.map(run => run.tasks.filter(task => task.passed).length), [5, 7]);
   const diff = diffRuns(...runs);
   assert.equal(diff.tasks.length, 8);
-  assert.ok(diff.tasks.every(task => task.comparison === 'different' && task.firstDivergence === 2));
+  const expected = original && isReference ? 'unverified' : 'different';
+  assert.ok(diff.tasks.every(task => task.comparison === expected && task.firstDivergence === 2));
   return { ms, evidence: runs.map(evidence) };
 }
 
@@ -63,5 +78,6 @@ async function compare(concurrent: boolean) {
 }
 
 console.log(JSON.stringify({ node: process.version, os: process.platform, cpu: cpus()[0].model,
-  reference: checkout ? 'checkout' : 'fixture workers', parallelism: availableParallelism(), warmupPairs: 1, trials,
-  sequential: await compare(false), concurrent: await compare(true) }, null, 2));
+  reference: revision ?? 'fixture workers', evidence: original ? 'historical shared fields' : 'all task fields except latency',
+  parallelism: availableParallelism(), warmupPairs: 1, trials,
+  sequential: await compare(false), concurrent: original ? undefined : await compare(true) }, null, 2));
