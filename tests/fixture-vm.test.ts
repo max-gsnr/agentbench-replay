@@ -4,10 +4,11 @@ import type { TestEvent } from 'node:test/reporters';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runFixture } from '../src/harness/fixture-vm.js';
 import { runEval } from '../src/harness/runner.js';
 import { renderTests } from '../src/harness/test-reporter.js';
 import { TestWorker } from '../src/harness/test-worker.js';
-import { Workspace } from '../src/harness/tools.js';
+import { prestartsTestWorker, Workspace } from '../src/harness/tools.js';
 import { scriptedEdit, suite } from '../src/tasks/suite.js';
 
 function tap(output: string) {
@@ -53,6 +54,8 @@ test('bundled VM runs preserve native TAP outcomes, test names and counts', asyn
         assert.equal(actual.exitCode, expected.exitCode, task.taskId);
         assert.deepEqual(tap(actual.output), tap(expected.output), task.taskId);
         assert.equal(actual.output, expected.output, task.taskId);
+        assert.deepEqual(actual.testOutput, expected.testOutput, task.taskId);
+        assert.deepEqual(actual.testOutput?.unverified, [], task.taskId);
         assert.equal(task.tokens, reference.tokens, task.taskId);
         assert.equal(task.cost, reference.cost, task.taskId);
         assert.match(actual.output, /^# tests 2$/m, task.taskId);
@@ -93,6 +96,7 @@ test('every bundled starter and complete fix agrees with native TAP', async () =
           assert.equal(fast.testStatus, native.testStatus, label);
           assert.deepEqual(tap(fast.output), tap(native.output), label);
           assert.equal(fast.output, native.output, label);
+          assert.deepEqual(fast.testOutput, native.testOutput, label);
         } finally {
           await workspace.close();
           delete process.env.AGENTBENCH_SUBPROCESS_TESTS;
@@ -188,4 +192,62 @@ test('prepared resolver workers get fresh arrays and contain parser errors', asy
     assert.match(output, /^ok 1 - parses source$/m);
     assert.deepEqual(requests, [['main.ts', ''], ['main.ts', 'import "new";'], ['main.ts', 'bad']]);
   } finally { await worker.close(); }
+});
+
+test('audited host API fixtures preserve worker evidence without prestarting workers', async () => {
+  const keys = ['AGENTBENCH_FIXTURE_WORKERS', 'AGENTBENCH_SUBPROCESS_TESTS',
+    'AGENTBENCH_COLD_TEST_WORKERS', 'AGENTBENCH_WORKER_TYPESCRIPT'];
+  const saved = keys.map(key => process.env[key]);
+  const taskIds = ['json-patch-rfc6902', 'ast-import-resolver'];
+  const fixtures = suite.filter(task => taskIds.includes(task.id));
+  assert.equal(fixtures.length, 2);
+  try {
+    for (const key of keys) delete process.env[key];
+    for (const config of ['baseline-grep-v1', 'ast-lsp-v2'] as const) {
+      assert.ok(fixtures.every(task => !prestartsTestWorker(task)));
+      const vm = await runEval(config, { taskIds });
+      process.env.AGENTBENCH_FIXTURE_WORKERS = '1';
+      assert.ok(fixtures.every(prestartsTestWorker));
+      const workers = await runEval(config, { taskIds });
+      delete process.env.AGENTBENCH_FIXTURE_WORKERS;
+      for (const [index, task] of vm.tasks.entries()) {
+        const result = task.turns.at(-1)!;
+        assert.equal(task.passed, config === 'ast-lsp-v2');
+        assert.deepEqual(result.testOutput?.unverified, []);
+        assert.deepEqual(result.testOutput, workers.tasks[index].turns.at(-1)?.testOutput);
+      }
+    }
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    });
+  }
+});
+
+test('fixture adapters keep clone identity and array prototypes local and reject unsupported values', async () => {
+  const source = 'export function helper() {}';
+  const result = await runFixture(source, `
+    import assert from 'node:assert/strict';
+    import test from 'node:test';
+    test('clone', () => {
+      const shared = [1, , 3];
+      const input = { a: shared, b: shared };
+      input.self = input;
+      const copy = structuredClone(input);
+      assert.deepEqual(copy, input);
+      assert.equal(copy.a, copy.b);
+      assert.equal(copy.self, copy);
+      assert.notEqual(copy.a, shared);
+      assert.equal(Object.getPrototypeOf(copy), Object.prototype);
+      assert.equal(Object.getPrototypeOf(copy.a), Array.prototype);
+    });
+  `.replace(/^    import/gm, 'import'), 'json-patch');
+  assert.equal(result.exitCode, 0, result.output);
+  await assert.rejects(runFixture(source,
+    "import test from 'node:test';\ntest('map', () => structuredClone(new Map()));",
+    'json-patch'), /Retry fixture/);
+  await assert.rejects(runFixture(source,
+    "import test from 'node:test';\ntest('parser', () => fixtureImportSpecifiers('x', ''));",
+    () => { throw Error('parser failed'); }), /Retry fixture/);
 });

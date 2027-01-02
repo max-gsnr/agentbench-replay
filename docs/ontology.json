@@ -50,20 +50,20 @@
   },
   "execution": {
     "summary": "run_tests checks scripted fixture identity, source and test bytes before fast execution. The untouched DAG starter uses native tests. AGENTBENCH_SUBPROCESS_TESTS=1 forces the reference path.",
-    "code": ["src/harness/tools.ts#run_tests", "src/harness/tools.ts#Workspace.trustedSource", "src/harness/tools.ts#vmFixtures"],
+    "code": ["src/harness/tools.ts#run_tests", "src/harness/tools.ts#Workspace.trustedSource", "src/harness/tools.ts#usesFixtureVM"],
     "tests": ["every bundled starter", "uncertified bytes"],
     "links": {"invokes": ["vm", "worker", "native"]}
   },
   "vm": {
     "summary": "Translate supported imports and exports, execute audited cases in a fresh VM context and emit test events. Unsupported fixtures fall back to native tests.",
-    "code": ["src/harness/fixture-vm.ts#compileFixture", "src/harness/fixture-vm.ts#runFixture"],
-    "tests": ["bundled VM runs", "hostile failure graphs"],
+    "code": ["src/harness/fixture-vm.ts#compileFixture", "src/harness/fixture-vm.ts#runFixture", "src/harness/fixture-vm.ts#cloneDocument"],
+    "tests": ["bundled VM runs", "fixture adapters keep", "hostile failure graphs"],
     "links": {"uses": ["reporting"], "fallsBackTo": ["native"]}
   },
   "worker": {
-    "summary": "Single-use Node workers run JSON Patch and AST import resolver fixtures. The prepared resolver can ask the parent to parse TypeScript import specifiers.",
+    "summary": "AGENTBENCH_FIXTURE_WORKERS=1 runs JSON Patch and the AST import resolver in single-use workers for comparison. The prepared resolver can ask the parent to parse TypeScript import specifiers.",
     "code": ["src/harness/test-worker.ts#TestWorker.run", "src/harness/tools.ts#prestartsTestWorker", "src/harness/tools.ts#parseImportSpecifiers"],
-    "tests": ["fresh workers", "prepared resolver workers"],
+    "tests": ["fresh workers", "prepared resolver workers", "audited host API fixtures"],
     "links": {"uses": ["reporting"]}
   },
   "native": {
@@ -141,7 +141,7 @@
   },
   "performance": {
     "summary": "npm run bench times sequential and concurrent suites, tool operations, cached comparisons, storage and loopback HTTP. Check the decision log for controls and measurement limits.",
-    "code": ["scripts/bench.ts#measure", "scripts/bench-ast-worker.ts#profileAstWorker", "scripts/profile-workers.ts#instrument", "src/harness/runner.ts#runScriptedPair"],
+    "code": ["scripts/bench.ts#measure", "scripts/bench-ast-worker.ts#profileAstWorker", "scripts/profile-workers.ts#instrument", "scripts/bench-paired.ts#compare", "src/harness/runner.ts#runScriptedPair"],
     "resources": ["PERF_DECISION_LOG.md", "scripts/bench-baseline.json", "scripts/bench-iteration1.json"],
     "tests": ["concurrent scripted pair", "bundled VM runs"],
     "links": {"measures": ["evaluation", "worker", "storage", "comparison", "api"]}

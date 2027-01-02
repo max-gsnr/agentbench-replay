@@ -109,7 +109,7 @@ function matchesGeneratedMessage(message, actual, expected, operator, diff, allo
     const proto = Reflect.getPrototypeOf(value);
     const nativeError = types.isNativeError(value);
     if (!unchangedPrototype(proto, allowed)) return false;
-    if (proto === null || proto === Object.prototype) {
+    if (proto === null || allowed.get(proto)?.[2] === 'Object') {
       if (nativeError || types.isArgumentsObject(value) || types.isModuleNamespaceObject(value)) return false;
     } else if (!(allowed.get(proto)?.[2] === 'Array' && Array.isArray(value)) &&
       !(nativeError && prototypes.has(proto) && proto !== Array.prototype)) return false;

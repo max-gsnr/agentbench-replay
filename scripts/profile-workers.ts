@@ -74,6 +74,7 @@ function evidence(run: EvalRun) {
 for (const key of ['AGENTBENCH_SUBPROCESS_TESTS', 'AGENTBENCH_WORKER_TYPESCRIPT', 'AGENTBENCH_COLD_TEST_WORKERS']) {
   assert.notEqual(process.env[key], '1', 'Unset ' + key + ' for profiling');
 }
+process.env.AGENTBENCH_FIXTURE_WORKERS = '1';
 const controls = [];
 for (const config of configs) controls.push(evidence(await runEval(config)));
 const samples: Record<string, number[][]> = {};

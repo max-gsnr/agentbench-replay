@@ -825,3 +825,20 @@ Worker lifetimes overlap. Failure rendering includes projection and encoding. Pr
 **Decision.** Prioritize fresh VM execution for the two remaining audited fixtures. Repeated worker startup dominates even for successful tasks, and cold Headers initialization dominates the JSON Patch failure. Keep the real clone, TypeScript parser, native strict assertions and brand checks. Require agreement with both the worker reference and native subprocess, including structured records, before adopting a change. Leave model and custom code on the existing subprocess path. The earlier VM attempt failed on cross-realm object and array prototypes.
 
 **Checks.** All 66 tests, build and typecheck passed at handoff with the macOS path workaround. The worker probe also passed strict standalone TypeScript checking. An independent native subprocess run compared equal for all 16 fresh scripted traces.
+
+## Round 13 — fresh VM contexts for the remaining scripted edits
+
+**Decision.** Use the existing fresh-context fixture runner for JSON Patch and the AST import resolver after the existing scripted identity, source and test checks. The resolver keeps the exact prepared expression and the real parent TypeScript parser. The VM copies its list into a local array before running the fixture's own mapping logic. JSON Patch uses native structuredClone and assigns the context's own prototypes to the new plain objects and arrays. Unsupported clone values or parser errors force native retry. No edits to fixture source, expected outputs or saved runs.
+
+**Trade-off.** Each new context shares the host process. This replaces two single-use threads per suite for the reviewed inputs. The VM adapter supports these fixtures only. Native strict assertions still compare prototypes. Generated-message validation accepts an unchanged, pre-captured Object prototype from the test realm, as it already does for arrays. The hidden-state checks and generated message comparison still run. Live provider code, unknown edits and the untouched DAG starter continue to use a subprocess. Keep `AGENTBENCH_FIXTURE_WORKERS=1` for the worker reference. The cold-worker and worker-TypeScript controls still request the relevant worker path. The standalone resolver benchmark now says “AST resolver fixture test” to identify the workload across modes.
+
+**Paired measurements.** Same machine and Node 24.16.0 as Round 12. Run `npm run -s bench:paired` with the default environment. The control selects the former worker paths in this tree using the flag above. It is a same-process execution-mode comparison, not a checkout of the previous revision. Each schedule uses one warmup pair then 25 pairs in alternating order. Timers cover the two complete harness calls. Assertions outside the timer check outcomes, turn 2 divergence, verified differences and every task and turn field except latency against the worker warmup. [Raw pairs](docs/performance/round-13-paired.json).
+
+| Schedule | Workers median ms | VM median ms | Median pair speedup | VM wins |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential | 84.698 | 29.507 | 2.859× | 25/25 |
+| Concurrent | 53.200 | 27.973 | 1.887× | 25/25 |
+
+[Standalone bench](docs/performance/round-13-bench.json) measured 31.601 ms sequential and 29.115 ms concurrent. Both the paired and standalone sequential medians remain above 20.455 ms. Overlapping tool durations cannot be summed into wall time.
+
+**Verification.** Build, typecheck, worker probe and all 68 tests passed on Node 24.16.0 with the canonical temporary directory. Tests now compare structured test evidence for starters, complete fixes and both policies. Adapter tests cover clone identity, cycles, sparse arrays and native retry signals. Node 22.12.0 passed 67/68, including all new parity checks. The oversized syntax diagnostic test also failed on a clean GitHub clone at the unchanged Round 12 commit `281dc45`. On this Mac, a standalone Node 22.12.0 child returned only 8192 bytes of stderr through a pipe for a 60,000-character syntax error, below the harness's 48,000-character cap. Resolve this separately before relying on native syntax replay on that runtime.

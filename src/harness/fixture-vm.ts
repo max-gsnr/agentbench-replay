@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import type { TestEvent } from 'node:test/reporters';
 import { types } from 'node:util';
 import vm from 'node:vm';
@@ -12,7 +13,7 @@ export function compileFixture(source: string, filename: string) {
   const imports = new Map([
     ["import test from 'node:test';", 'const test = fixtureTest;'],
     ["import assert from 'node:assert/strict';", 'const assert = fixtureAssert;'],
-    ["import path from 'node:path';", 'const path = undefined;'],
+    ["import path from 'node:path';", 'const path = fixturePath;'],
     ["import ts from 'typescript';", 'const ts = undefined;'],
   ]);
   const script = source.replace(/^import .*;$/gm, line => {
@@ -31,7 +32,28 @@ export function compileFixture(source: string, filename: string) {
     '\nreturn { ' + exports.join(', ') + ' };\n})()', { filename });
 }
 
-export async function runFixture(source: string, tests: string) {
+// Only the audited JSON Patch documents cross this bridge. Native structuredClone
+// produces host objects. Re-home the fresh clone before strict assertions inspect it.
+function cloneDocument(input: unknown, objectProto: object, arrayProto: object) {
+  const copy = structuredClone(input);
+  const seen = new Set<object>();
+  function adopt(value: unknown) {
+    if (value === null || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    const array = Array.isArray(value);
+    if (Object.getPrototypeOf(value) !== (array ? Array.prototype : Object.prototype)) {
+      throw new Error('Unsupported fixture clone');
+    }
+    Object.setPrototypeOf(value, array ? arrayProto : objectProto);
+    for (const child of Object.values(value)) adopt(child);
+  }
+  adopt(copy);
+  return copy;
+}
+
+type FixtureAdapter = 'json-patch' | ((file: string, source: string) => string[]);
+
+export async function runFixture(source: string, tests: string, adapter?: FixtureAdapter) {
   const cases: { name: string; run: () => unknown }[] = [];
   const context = vm.createContext({
     fixtureAssert: assert,
@@ -40,8 +62,25 @@ export async function runFixture(source: string, tests: string) {
       cases.push({ name, run });
     },
   });
-  const prototypes = capturePrototypes(vm.runInContext(
-    '[Object, Array, Map, Set, RegExp, Date, Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError, AggregateError]', context));
+  const constructors: [ObjectConstructor, ArrayConstructor, ...Function[]] = vm.runInContext(
+    '[Object, Array, Map, Set, RegExp, Date, Error, TypeError, RangeError, SyntaxError, ReferenceError, URIError, EvalError, AggregateError]', context);
+  const prototypes = capturePrototypes(constructors);
+  const [realmObject, realmArray] = constructors;
+  let adapterFailed = false;
+  if (adapter === 'json-patch') {
+    context.structuredClone = (input: unknown) => {
+      try { return cloneDocument(input, realmObject.prototype, realmArray.prototype); }
+      catch (error) { adapterFailed = true; throw error; }
+    };
+  } else if (adapter) {
+    const { dirname, join, normalize } = path.posix;
+    context.fixturePath = { posix: { dirname, join, normalize } };
+    // The subsequent .map must create an array in the test's own realm.
+    context.fixtureImportSpecifiers = (file: string, source: string) => {
+      try { return realmArray.from(adapter(file, source)); }
+      catch (error) { adapterFailed = true; throw error; }
+    };
+  }
   context.fixtureMain = compileFixture(source, 'main.mjs').runInContext(context, { timeout });
   compileFixture(tests, 'main.test.mjs').runInContext(context, { timeout });
   if (!cases.length) throw new Error('No supported fixture tests');
@@ -67,6 +106,7 @@ export async function runFixture(source: string, tests: string) {
       record(index, item.name, failure as Error & { cause: Error });
     }
   }
+  if (adapterFailed) throw new Error('Retry fixture with native APIs');
   const failed = cases.length - pass;
   const counts = { tests: cases.length, suites: 0, passed: pass, failed, cancelled: 0, skipped: 0, todo: 0, topLevel: cases.length };
   async function* entries(): AsyncIterable<TestEvent> {

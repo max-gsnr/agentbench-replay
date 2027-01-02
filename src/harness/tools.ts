@@ -19,17 +19,30 @@ const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescrip
 const testTimeout = 5000;
 const outputLimit = 48_000;
 const permissionFlag = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission';
-// Fixtures requiring host-realm APIs use a fresh Node test worker.
+// Only explicitly audited scripted fixtures may use a VM.
 const vmFixtures = new Set([
   'lru-ttl-cache', 'semver-range-parser', 'cron-next-run', 'sliding-window-limiter',
   'sql-builder-escape', 'async-dag-scheduler',
 ]);
+function usesFixtureVM(task: EvalTask) {
+  if (vmFixtures.has(task.id)) return true;
+  if (process.env.AGENTBENCH_FIXTURE_WORKERS === '1' || process.env.AGENTBENCH_COLD_TEST_WORKERS === '1') return false;
+  return task.id === 'json-patch-rfc6902' ||
+    task.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1';
+}
+
 export function prestartsTestWorker(task: EvalTask) {
-  return suite.includes(task) && !vmFixtures.has(task.id) &&
+  return suite.includes(task) && !usesFixtureVM(task) &&
     process.env.AGENTBENCH_SUBPROCESS_TESTS !== '1' && process.env.AGENTBENCH_COLD_TEST_WORKERS !== '1';
 }
 const resolverSource = /^import ts from 'typescript';\n/;
 const resolverParse = /const tree = ts\.createSourceFile\(from, source, ts\.ScriptTarget\.Latest, true\);\n  return tree\.statements\.filter\(node => ts\.isImportDeclaration\(node\) && ts\.isStringLiteral\(node\.moduleSpecifier\)\)\n    \.map\(node => resolveImport\(from, node\.moduleSpecifier\.text, files\)\);/;
+
+function prepareResolver(source: string) {
+  if (!resolverSource.test(source) || !resolverParse.test(source)) return;
+  return source.replace(resolverSource, '').replace(resolverParse,
+    'return globalThis.fixtureImportSpecifiers(from, source).map(specifier => resolveImport(from, specifier, files));');
+}
 
 function parseImportSpecifiers(file: string, source: string): string[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
@@ -369,9 +382,14 @@ export class Workspace {
             const audited = tests === this.scripted.files['main.test.mjs'] && this.trustedSource(source);
             starterDag = audited && this.scripted.id === 'async-dag-scheduler' && source === this.scripted.files['main.mjs'];
             if (audited && this.useFastTests()) {
-              if (vmFixtures.has(this.scripted.id) && !starterDag) {
+              const resolver = this.scripted.id === 'ast-import-resolver';
+              const prepared = resolver && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1'
+                ? prepareResolver(source) : undefined;
+              if (usesFixtureVM(this.scripted) && !starterDag && (!resolver || prepared)) {
                 try {
-                  const result = await runFixture(source, tests);
+                  const adapter = resolver ? parseImportSpecifiers :
+                    this.scripted.id === 'json-patch-rfc6902' ? 'json-patch' : undefined;
+                  const result = await runFixture(prepared ?? source, tests, adapter);
                   const records = reportRecords(), report = capture();
                   for (const value of result.records) records.write(value);
                   report.write(result.output);
@@ -383,12 +401,10 @@ export class Workspace {
               } else if (!starterDag) {
                 let testDir = this.cwd;
                 let parser: typeof parseImportSpecifiers | undefined;
-                if (this.scripted.id === 'ast-import-resolver' && process.env.AGENTBENCH_WORKER_TYPESCRIPT !== '1' &&
-                    resolverSource.test(source) && resolverParse.test(source)) {
+                if (prepared) {
                   testDir = await mkdtemp(join(this.cwd, 'prepared-'));
                   await Promise.all([
-                    writeFile(join(testDir, 'main.mjs'), source.replace(resolverSource, '').replace(resolverParse,
-                      'return globalThis.fixtureImportSpecifiers(from, source).map(specifier => resolveImport(from, specifier, files));')),
+                    writeFile(join(testDir, 'main.mjs'), prepared),
                     writeFile(join(testDir, 'main.test.mjs'), tests),
                   ]);
                   parser = parseImportSpecifiers;

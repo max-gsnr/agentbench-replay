@@ -41,6 +41,8 @@ Live model runs send fixture context, outputs, and proposed changes to the confi
 
 Run `npm run bench` after installing dependencies. It times both scripted suites sequentially and as an independent concurrent pair, exercises the store and a temporary loopback HTTP server, and prints per-sample timings, medians, and ratios against the recorded historical baseline where applicable. No API key or prebuilt web app is needed. See [the performance decision log](PERF_DECISION_LOG.md) for the methodology, measured limits, and trade-offs.
 
+Use `npm run bench:paired` for alternating worker versus VM suite measurements with trace checks, or `npm run bench:workers` for instrumented worker phases. Set `AGENTBENCH_FIXTURE_WORKERS=1` to run JSON Patch and the AST resolver in their former single-use workers. Set `AGENTBENCH_SUBPROCESS_TESTS=1` for native fixture execution.
+
 ## Architecture
 
 See the [architecture walkthrough and code map](docs/architecture.md) for the execution flow and searchable ontology. After installing dependencies, run `npm run -s map` to list concepts or `npm run -s map -- comparison` to find the relevant source, tests and connected concepts.

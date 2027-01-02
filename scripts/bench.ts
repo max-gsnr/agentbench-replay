@@ -139,13 +139,13 @@ try {
     for (const edit of scriptedEdit(hostFixture.id, b).edits) {
       assert.equal((await hostWorkspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
     }
-    await measure('host-realm fixture test', 11, 1, async () => {
+    await measure('AST resolver fixture test', 11, 1, async () => {
       assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
     });
     const previous = process.env.AGENTBENCH_SUBPROCESS_TESTS;
     try {
       process.env.AGENTBENCH_SUBPROCESS_TESTS = '1';
-      await measure('host-realm fixture test (native reference)', 11, 1, async () => {
+      await measure('AST resolver fixture test (native reference)', 11, 1, async () => {
         assert.equal((await hostWorkspace.run('run_tests', {})).testStatus, 'passed');
       });
     } finally {
@@ -166,6 +166,7 @@ try {
     node: process.version,
     parallelism: availableParallelism(),
     subprocessOnly: process.env.AGENTBENCH_SUBPROCESS_TESTS === '1',
+    fixtureWorkers: process.env.AGENTBENCH_FIXTURE_WORKERS === '1',
     coldTestWorkers: process.env.AGENTBENCH_COLD_TEST_WORKERS === '1',
     workerLoadsTypeScript: process.env.AGENTBENCH_WORKER_TYPESCRIPT === '1',
     results: Object.fromEntries(Object.entries(results).map(([name, timings]) => [name, {
