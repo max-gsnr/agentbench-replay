@@ -242,6 +242,7 @@ async function nativeSyntaxCheck(cwd: string): Promise<Result> {
 
 export class Workspace {
   private worker?: TestWorker;
+  private dependency?: Promise<void>;
 
   private constructor(private readonly cwd: string, private readonly paths: string[], private readonly scripted?: EvalTask) {}
 
@@ -253,9 +254,8 @@ export class Workspace {
         if (!/^[\w.-]+\.mjs$/.test(file)) throw new Error('Invalid fixture file: ' + file);
         await writeFile(join(cwd, file), task.files[file]);
       }
-      await mkdir(join(cwd, 'node_modules'));
-      await symlink(typescriptRoot, join(cwd, 'node_modules/typescript'), 'junction');
       const workspace = new Workspace(cwd, paths, scripted && suite.includes(task) ? task : undefined);
+      if (!workspace.scripted) await workspace.linkTypeScript();
       if (workspace.scripted && prestartsTestWorker(task)) workspace.worker = new TestWorker(true);
       return workspace;
     } catch (error) {
@@ -267,6 +267,14 @@ export class Workspace {
   async close() {
     try { await this.worker?.close(); }
     finally { await rm(this.cwd, { recursive: true, force: true }); }
+  }
+
+  // The VM calls the host parser directly. Only native module loading needs
+  // the on-disk package. Share setup if a workspace runs more than one test.
+  private linkTypeScript() {
+    const modules = join(this.cwd, 'node_modules');
+    return this.dependency ??= mkdir(modules).then(() =>
+      symlink(typescriptRoot, join(modules, 'typescript'), 'junction'));
   }
 
   private useFastTests() {
@@ -385,6 +393,7 @@ export class Workspace {
                 }
                 catch { /* Unsupported fixture: use the native test runner. */ }
               } else if (!starterDag) {
+                await this.linkTypeScript();
                 let testDir = this.cwd;
                 let parser: typeof parseImportSpecifiers | undefined;
                 if (prepared) {
@@ -415,6 +424,7 @@ export class Workspace {
               }
             }
           }
+          await this.linkTypeScript();
           // Node resolves imported modules through symlinks before enforcing read permissions.
           return await nativeTests(await realpath(this.cwd), starterDag);
         }

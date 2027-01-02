@@ -311,3 +311,25 @@ test('prototype', () => {
     assert.ok(reasons.some(item => item.unverified === 'unsupported object prototype or brand'), mutation);
   }
 });
+
+test('scripted resolver can fall back to native TypeScript imports repeatedly after VM execution', async () => {
+  const task = suite.find(item => item.id === 'ast-import-resolver')!;
+  const workspace = await Workspace.create(task, true);
+  try {
+    for (const edit of scriptedEdit(task.id, 'ast-lsp-v2').edits) {
+      assert.equal((await workspace.run('apply_edit', { file: 'main.mjs', ...edit })).exitCode, 0);
+    }
+    const before = await workspace.run('run_tests', {});
+    assert.equal(before.testStatus, 'passed');
+    // An extra edit disqualifies this exact source from the scripted fast path.
+    const extra = await workspace.run('apply_edit', {
+      file: 'main.mjs', match: 'export function resolveAll', replacement: '// changed\nexport function resolveAll',
+    });
+    assert.equal(extra.exitCode, 0);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const after = await workspace.run('run_tests', {});
+      assert.equal(after.testStatus, 'passed', after.output);
+      assert.deepEqual(after.testOutput, before.testOutput);
+    }
+  } finally { await workspace.close(); }
+});

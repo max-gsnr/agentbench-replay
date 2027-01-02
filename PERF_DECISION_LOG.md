@@ -871,3 +871,11 @@ The measured reference was a separate GitHub clone at `9d5468d`. Each checkout u
 | Concurrent | 28.879 | 25.919 | 1.140× | 24/25 |
 
 [Raw pairs](docs/performance/round-15-paired.json) and [instrumented worker reference](docs/performance/round-15-workers.json) on the Round 12 Mac. The worker reference showed median message verification at 0.552 ms for JSON Patch and 0.519 ms for the resolver. Those diagnostic runs use workers so they cannot explain the default VM wall time directly. Typecheck, build, graph validation, all 70 tests on Node 24.16.0 and all 11 fixture tests on Node 22.12.0 passed.
+
+## Round 16 — defer the TypeScript dependency link
+
+All 16 ordinary scripted attempts now use a parent-side parser or do not need TypeScript during fixture execution. Creating a node_modules directory and a TypeScript symlink for each attempt imposed setup and teardown work even when no native module loader used it.
+
+**Decision.** Keep real workspace files, authoritative reads and cleanup. Defer the dependency link for scripted workspaces until the first worker or native test, sharing its setup promise for later calls. Other workspaces retain eager linking. This moves a potential filesystem error to the first native test for scripted inputs. A regression test runs the resolver, applies an extra edit that disqualifies VM execution and verifies complete output from two subsequent native tests.
+
+**Measurements.** Same Mac and Node 24.16.0. Use the Round 15 worktree recipe with commit `8144d40`. [Raw pairs](docs/performance/round-16-paired.json) show 26.974 → 25.001 ms sequential (1.096× paired) and 25.629 → 22.769 ms concurrent (1.135× paired). Both won 25/25, with identical task and turn evidence except latency. All 12 fixture tests, graph check and typecheck passed.
