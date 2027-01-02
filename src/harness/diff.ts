@@ -1,23 +1,28 @@
-import type { Comparison, EvalRun, Metrics, Outcome, RunDiff, TaskTrace, TraceTurn } from '../types.js';
+import type { Comparison, EvalRun, Interval, Metrics, Outcome, RunDiff, TaskDiff, TaskTrace, TraceTurn } from '../types.js';
+import { groupAttempts, passRate, passRateChange, tally, type Tally } from './attempts.js';
 import { stableTap } from './tap.js';
 
-function sum(): Metrics {
-  return { passAt1: 0, avgTokens: 0, totalCost: 0, avgLatency: 0, avgTurns: 0 };
+/** Mean of each metric over the attempts at one task. */
+function attemptMean(attempts: TaskTrace[]): Metrics {
+  const mean = (value: (task: TaskTrace) => number) => attempts.reduce((sum, task) => sum + value(task), 0) / attempts.length;
+  return { passAt1: mean(task => Number(Boolean(task.passed))), avgTokens: mean(task => task.tokens),
+    totalCost: mean(task => task.cost), avgLatency: mean(task => task.latencyMs),
+    avgTurns: mean(task => recordedTurns(task)?.length ?? 0) };
 }
 
-function accumulate(total: Metrics, task: TaskTrace) {
-  total.passAt1 += Number(Boolean(task.passed));
-  total.avgTokens += task.tokens;
-  total.totalCost += task.cost;
-  total.avgLatency += task.latencyMs;
-  total.avgTurns += recordedTurns(task)?.length ?? 0;
+function suiteMetrics(tasks: Metrics[]): Metrics {
+  const total = (key: keyof Metrics) => tasks.reduce((sum, task) => sum + task[key], 0);
+  const size = tasks.length || 1;
+  return { passAt1: total('passAt1') / size, avgTokens: total('avgTokens') / size, totalCost: total('totalCost'),
+    avgLatency: total('avgLatency') / size, avgTurns: total('avgTurns') / size };
 }
 
-function average(total: Metrics, size: number) {
-  total.passAt1 /= size;
-  total.avgTokens /= size;
-  total.avgLatency /= size;
-  total.avgTurns /= size;
+function compareOutcomes(a: Tally, b: Tally, interval?: Interval): Outcome {
+  if (a.passed === a.total && b.passed === b.total) return 'both_passed';
+  if (!a.passed && !b.passed) return 'both_failed';
+  // A single attempt on both sides reports what was observed, as it always has.
+  if (a.total === 1 && b.total === 1) return b.passed ? 'improved' : 'regressed';
+  return interval && interval.low > 0 ? 'improved' : interval && interval.high < 0 ? 'regressed' : 'inconclusive';
 }
 
 const legacyTestOutput = new WeakMap<TraceTurn, { raw: string; normalized: string }>();
@@ -238,28 +243,27 @@ function compareTurns(leftTurns: unknown[] | undefined, rightTurns: unknown[] | 
 }
 
 export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
-  const byTask = new Map(b.tasks.filter(task => typeof task?.taskId === 'string').map(task => [task.taskId, task]));
-  const left = sum();
-  const right = sum();
-  const tasks: RunDiff['tasks'] = [];
-  for (const task of a.tasks) {
-    const compare = byTask.get(task?.taskId);
-    if (!compare) continue;
-    accumulate(left, task);
-    accumulate(right, compare);
-    const outcome: Outcome = task.passed
-      ? (compare.passed ? 'both_passed' : 'regressed')
-      : (compare.passed ? 'improved' : 'both_failed');
-    const aTurns = recordedTurns(task), bTurns = recordedTurns(compare);
-    tasks.push({
-      taskId: task.taskId, title: task.title, outcome, ...compareTurns(aTurns, bTurns,
-        validateImmutableTurns(aTurns, a), validateImmutableTurns(bTurns, b)),
-      delta: { tokens: compare.tokens - task.tokens, cost: compare.cost - task.cost,
-        latencyMs: compare.latencyMs - task.latencyMs, turns: (bTurns?.length ?? 0) - (aTurns?.length ?? 0) },
-    });
-  }
-  average(left, tasks.length || 1);
-  average(right, tasks.length || 1);
+  const others = groupAttempts(b);
+  const pairs = [...groupAttempts(a)].flatMap(([taskId, left]) => {
+    const right = others.get(taskId);
+    return right ? [{ taskId, left, right, a: tally(left), b: tally(right), before: attemptMean(left), after: attemptMean(right) }] : [];
+  });
+  const tasks = pairs.map(({ taskId, left, right, a: passedA, b: passedB, before, after }): TaskDiff => {
+    const passInterval = passedA.total > 1 && passedB.total > 1 ? passRateChange([passedA], [passedB]) : undefined;
+    const mixedScoring = new Set([...left, ...right].map(task => task.hidden?.version)).size > 1;
+    const aTurns = recordedTurns(left[0]), bTurns = recordedTurns(right[0]);
+    return {
+      taskId, title: left[0].title, outcome: compareOutcomes(passedA, passedB, passInterval),
+      attempts: { a: passedA, b: passedB }, ...(passInterval && { passInterval }), ...(mixedScoring && { mixedScoring }),
+      ...compareTurns(aTurns, bTurns, validateImmutableTurns(aTurns, a), validateImmutableTurns(bTurns, b)),
+      delta: { tokens: after.avgTokens - before.avgTokens, cost: after.totalCost - before.totalCost,
+        latencyMs: after.avgLatency - before.avgLatency, turns: after.avgTurns - before.avgTurns },
+    };
+  });
+  const left = suiteMetrics(pairs.map(pair => pair.before)), right = suiteMetrics(pairs.map(pair => pair.after));
+  const repeated = pairs.length > 0 && pairs.every(pair => pair.a.total > 1 && pair.b.total > 1);
+  const talliesA = pairs.map(pair => pair.a), talliesB = pairs.map(pair => pair.b);
+  const limits = ({ low, high }: Interval): Interval => ({ low, high });
   return {
     a: a.id, b: b.id,
     metrics: { a: left, b: right, delta: {
@@ -267,6 +271,8 @@ export function diffRuns(a: EvalRun, b: EvalRun): RunDiff {
       totalCost: right.totalCost - left.totalCost, avgLatency: right.avgLatency - left.avgLatency,
       avgTurns: right.avgTurns - left.avgTurns,
     } },
+    ...(repeated && { passIntervals: { a: limits(passRate(talliesA)), b: limits(passRate(talliesB)),
+      delta: passRateChange(talliesA, talliesB) } }),
     tasks,
   };
 }

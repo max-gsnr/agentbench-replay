@@ -1,7 +1,8 @@
 import { StrictMode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { EvalRun, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
-import { recordedTurns, turnUnverifiedReasons, validContextItem, validTurn } from '../../src/harness/diff';
+import type { EvalRun, Interval, Metrics, Outcome, RunDiff, RunSummary, TaskDiff, TaskTrace } from '../../src/types';
+import { groupAttempts, summarizeRun } from '../../src/harness/attempts';
+import { diffRuns, recordedTurns, turnUnverifiedReasons, validContextItem, validTurn } from '../../src/harness/diff';
 import { rerunConfig } from './rerun';
 import { costDigits, formatAverageDelta, metricDirection } from './metrics';
 import { providerLabel } from './provider';
@@ -15,12 +16,13 @@ const outcomes: { id: Outcome | 'all'; label: string; mark: string }[] = [
   { id: 'regressed', label: 'Regressed', mark: '↘' },
   { id: 'both_passed', label: 'Both Passed', mark: '✓' },
   { id: 'both_failed', label: 'Both Failed', mark: '×' },
+  { id: 'inconclusive', label: 'Inconclusive', mark: '?' },
 ];
 
 const metricCards: { key: keyof Metrics; label: string; icon: string; format: (n: number, delta?: boolean) => string }[] = [
   { key: 'passAt1', label: 'Pass@1', icon: '◎', format: (n, delta) => (n * 100).toFixed(delta ? 1 : 0) + (delta ? ' pp' : '%') },
   { key: 'avgTokens', label: 'Avg tokens', icon: '◈', format: (n, delta) => delta ? formatAverageDelta(n) : Math.round(n).toLocaleString('en-US') },
-  { key: 'totalCost', label: 'Total cost', icon: '$', format: n => '$' + n.toFixed(4) },
+  { key: 'totalCost', label: 'Suite cost', icon: '$', format: n => '$' + n.toFixed(4) },
   { key: 'avgLatency', label: 'Avg latency', icon: '◷', format: (n, delta) => (delta ? formatAverageDelta(n) : Math.round(n)) + ' ms' },
   { key: 'avgTurns', label: 'Avg turns', icon: '↳', format: n => n.toFixed(1) },
 ];
@@ -63,6 +65,7 @@ function App() {
   const [filter, setFilter] = useState<Outcome | 'all'>('all');
   const [taskId, setTaskId] = useState(initial.task);
   const [stepIndex, setStep] = useState(initial.turn);
+  const [attempts, setAttempts] = useState({ A: initial.attemptA ?? 1, B: initial.attemptB ?? 1 });
   const [playing, setPlaying] = useState(false);
   const [running, setRunning] = useState(false);
   const [target, setTarget] = useState<'A' | 'B'>('B');
@@ -137,9 +140,19 @@ function App() {
 
   const active = comparison?.diff.a === a && comparison.diff.b === b ? comparison : undefined;
   const diff = active?.diff;
-  const task = diff?.tasks.find(item => item.taskId === taskId) ?? diff?.tasks[0];
-  const left = active?.left.tasks.find(item => item?.taskId === task?.taskId);
-  const right = active?.right.tasks.find(item => item?.taskId === task?.taskId);
+  const summary = diff?.tasks.find(item => item.taskId === taskId) ?? diff?.tasks[0];
+  const triesA = active && summary ? groupAttempts(active.left).get(summary.taskId) ?? [] : [];
+  const triesB = active && summary ? groupAttempts(active.right).get(summary.taskId) ?? [] : [];
+  const attemptA = attempts.A <= triesA.length ? attempts.A : 1;
+  const attemptB = attempts.B <= triesB.length ? attempts.B : 1;
+  const left = triesA[attemptA - 1];
+  const right = triesB[attemptB - 1];
+  // The server compares first attempts. Compare other attempts when they are chosen.
+  const task = useMemo(() => {
+    if (!active || !summary || !left || !right || attemptA === 1 && attemptB === 1) return summary;
+    const [pair] = diffRuns({ ...active.left, tasks: [left] }, { ...active.right, tasks: [right] }).tasks;
+    return { ...summary, comparison: pair.comparison, firstDivergence: pair.firstDivergence, firstUnverified: pair.firstUnverified };
+  }, [active, summary, left, right, attemptA, attemptB]);
   const leftTurns = recordedTurns(left);
   const rightTurns = recordedTurns(right);
   const max = Math.max(leftTurns?.length ?? 0, rightTurns?.length ?? 0);
@@ -148,6 +161,7 @@ function App() {
   const config = rerunConfig(selected?.config.id, loaded && !refreshError && !a && !b && !runs.length);
   const linkedTask = diff ? task?.taskId ?? '' : taskId;
   const linkedTurn = diff ? step : stepIndex;
+  const linkedA = diff ? attemptA : attempts.A, linkedB = diff ? attemptB : attempts.B;
   const replayView = view === 'trace' ? 'diff' : 'overview';
 
   useLayoutEffect(() => {
@@ -177,6 +191,7 @@ function App() {
     setView(nextView);
     setTaskId(location.task);
     setStep(location.turn);
+    setAttempts({ A: location.attemptA ?? 1, B: location.attemptB ?? 1 });
     setPlaying(false);
   }, [view]);
 
@@ -189,9 +204,9 @@ function App() {
   useEffect(() => {
     const { pathname, search, hash } = window.location;
     const next = replaySearch(search, { runA: a, runB: b, view: replayView,
-      task: linkedTask, turn: linkedTurn });
+      task: linkedTask, turn: linkedTurn, attemptA: linkedA, attemptB: linkedB });
     if (next !== search) window.history.replaceState(window.history.state, '', pathname + next + hash);
-  }, [a, b, replayView, linkedTask, linkedTurn]);
+  }, [a, b, replayView, linkedTask, linkedTurn, linkedA, linkedB]);
 
   useEffect(() => {
     if (max) setStep(current => Math.min(current, max));
@@ -223,15 +238,15 @@ function App() {
   }, [view, max]);
 
   const seek = (next: number) => { setStep(next); setPlaying(false); };
-  const navigate = (view: ReplayLocation['view'], task: string, turn: number) => {
-    const location = { runA: a, runB: b, view, task, turn };
+  const navigate = (view: ReplayLocation['view'], task: string, turn: number, attemptA = 1, attemptB = 1) => {
+    const location = { runA: a, runB: b, view, task, turn, attemptA, attemptB };
     const { pathname, search, hash } = window.location;
     const next = replayNavigationSearch(search, location);
     if (!next) return;
     window.history.pushState(null, '', pathname + next + hash);
     restoreLocation(location);
   };
-  const switchView = (next: typeof view) => navigate(next === 'trace' ? 'diff' : 'overview', linkedTask, linkedTurn);
+  const switchView = (next: typeof view) => navigate(next === 'trace' ? 'diff' : 'overview', linkedTask, linkedTurn, linkedA, linkedB);
   const openTask = (id: string) => navigate('diff', id, 1);
 
   async function rerun() {
@@ -245,10 +260,11 @@ function App() {
       const selectedTrace = selected && await api<EvalRun>('runs/' + encodeURIComponent(selected.id));
       const run = await api<EvalRun>('runs/trigger', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ config, taskIds: selectedTrace?.tasks.length ? selectedTrace.tasks.map(item => item.taskId) : undefined }),
+        body: JSON.stringify({ config, taskIds: selectedTrace?.tasks.length ? [...groupAttempts(selectedTrace).keys()] : undefined,
+          attempts: selectedTrace?.attempts }),
       });
-      const passedCount = run.tasks.filter(item => item.passed).length;
-      setRuns(list => [{ id: run.id, config: run.config, createdAt: run.createdAt, taskCount: run.tasks.length, passedCount }, ...list.filter(item => item.id !== run.id)]);
+      const recorded = summarizeRun(run);
+      setRuns(list => [recorded, ...list.filter(item => item.id !== run.id)]);
       if (target === 'A') {
         setA(current => current === a ? run.id : current);
         setB(current => current || run.id);
@@ -258,7 +274,7 @@ function App() {
       }
       setRefresh(value => value + 1);
       if (startedIn === viewVersion.current) {
-        setNotice('Run ' + target + ' · ' + run.config.label + ' recorded · ' + passedCount + '/' + run.tasks.length + ' passed');
+        setNotice('Run ' + target + ' · ' + run.config.label + ' recorded · ' + recorded.passedCount + '/' + recorded.attemptCount + ' passed');
       }
     } catch (error) {
       if (startedIn === viewVersion.current) setRunError((error as Error).message);
@@ -267,8 +283,14 @@ function App() {
     }
   }
 
+  const chooseAttempt = (side: 'A' | 'B', value: number) => {
+    setAttempts(current => ({ ...current, [side]: value }));
+    setPlaying(false);
+  };
+
   const choose = (side: 'A' | 'B', value: string) => {
     (side === 'A' ? setA : setB)(value);
+    setAttempts(current => ({ ...current, [side]: 1 }));
     setNotice('');
     setLoadError('');
   };
@@ -351,8 +373,8 @@ function App() {
             </section> : <p className="empty">{task.comparison === 'unverified'
               ? 'Recorded turns are missing or invalid.' : 'No steps were recorded for this task.'}</p>}
             {!!max && <div className="inspectors">
-              <Inspector side="A" title={active?.left.config.label ?? ''} trace={left} step={step} />
-              <Inspector side="B" title={active?.right.config.label ?? ''} trace={right} step={step} />
+              <Inspector side="A" title={active?.left.config.label ?? ''} trace={left} step={step} tries={triesA} attempt={attemptA} choose={value => chooseAttempt('A', value)} />
+              <Inspector side="B" title={active?.right.config.label ?? ''} trace={right} step={step} tries={triesB} attempt={attemptB} choose={value => chooseAttempt('B', value)} />
             </div>}
           </>}
         <footer><span><b>⌁</b> AGENTBENCH REPLAY</span><span>LOCAL-FIRST EVALUATION TOOLKIT <span className="footer-dot">·</span> v0.1</span></footer>
@@ -395,13 +417,15 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
     <section aria-label="Suite metrics" className="metrics">
       {metricCards.map(({ key, label, icon, format }) => {
         const value = diff.metrics.delta[key];
-        const direction = metricDirection(key, value);
+        const intervals = key === 'passAt1' ? diff.passIntervals : undefined;
+        const direction = intervals && intervals.delta.low <= 0 && intervals.delta.high >= 0 ? 'neutral' : metricDirection(key, value);
         const costPrecision = key === 'totalCost' ? costDigits(diff.metrics.a[key], diff.metrics.b[key]) : 0;
         const display = (n: number, delta?: boolean) => costPrecision ? '$' + n.toFixed(costPrecision) : format(n, delta);
         return <article className="metric" key={key}>
           <div className="metric-name"><span className="metric-icon" aria-hidden="true">{icon}</span> {label}</div>
           <div className="metric-value" title={diff.tasks.length ? 'Run A: ' + display(diff.metrics.a[key]) + ' · Run B: ' + display(diff.metrics.b[key]) : undefined}>{diff.tasks.length ? display(diff.metrics.b[key]) : '—'}</div>
           <div className="metric-caption"><span className={'delta ' + direction}>{diff.tasks.length ? signed(value, display(Math.abs(value), true)) : '—'}</span><span>vs. Run A</span></div>
+          {intervals && <div className="metric-interval" title={intervalHelp}>95% interval: {percentRange(intervals.b)}<br />Change: {percentRange(intervals.delta, true)}</div>}
         </article>;
       })}
     </section>
@@ -411,7 +435,7 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
         <span className="task-count"><i /> {diff.tasks.length} SHARED TASKS</span>
       </div>
       <div className="filters" aria-label="Filter by outcome">
-        {outcomes.map(item => <button key={item.id} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>
+        {outcomes.filter(item => item.id !== 'inconclusive' || filter === item.id || diff.tasks.some(task => task.outcome === item.id)).map(item => <button key={item.id} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>
           {item.label}<span>{item.id === 'all' ? diff.tasks.length : diff.tasks.filter(task => task.outcome === item.id).length}</span>
         </button>)}
       </div>
@@ -428,11 +452,21 @@ function Overview({ diff, filter, setFilter, openTask }: { diff: RunDiff; filter
   </>;
 }
 
+const intervalHelp = 'Approximate. How far results could move if the same tasks were attempted again, not how the agents would do on other tasks.';
+function percentRange({ low, high }: Interval, change = false) {
+  const show = (value: number) => {
+    const rounded = Math.round(value * 100);
+    return change ? signed(rounded, String(Math.abs(rounded))) : String(rounded);
+  };
+  return show(low) + ' to ' + show(high) + (change ? ' pp' : '%');
+}
+
 function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void }) {
-  const value = (n: number, unit = '') => signed(n, Math.abs(n).toLocaleString('en-US') + unit);
+  const value = (n: number, unit = '') => signed(n, Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 1 }) + unit);
   return <tr>
     <th scope="row"><button className="task-link" onClick={() => open(item.taskId)}><strong>{item.title}</strong><code>{item.taskId}</code></button></th>
-    <td><OutcomeBadge outcome={item.outcome} /></td>
+    <td><OutcomeBadge outcome={item.outcome} />{(item.attempts.a.total > 1 || item.attempts.b.total > 1) &&
+      <small className="scoring-note" title={item.passInterval && '95% interval for the change: ' + percentRange(item.passInterval, true) + '. ' + intervalHelp}>{item.attempts.a.passed}/{item.attempts.a.total} → {item.attempts.b.passed}/{item.attempts.b.total} passed</small>}{item.mixedScoring && <small className="scoring-note">Scored by different tests</small>}</td>
     <td>{item.comparison}{item.comparison === 'unverified' && item.firstDivergence !== null ? ' (differences found)' : ''}</td>
     <td className="mono">{value(item.delta.tokens)}</td>
     <td className="mono">{value(item.delta.latencyMs, ' ms')}</td>
@@ -441,7 +475,8 @@ function TaskRow({ item, open }: { item: TaskDiff; open: (id: string) => void })
   </tr>;
 }
 
-function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number }) {
+function Inspector({ side, title, trace, step, tries, attempt, choose }: { side: 'A' | 'B'; title: string; trace?: TaskTrace; step: number;
+  tries: TaskTrace[]; attempt: number; choose: (attempt: number) => void }) {
   const recorded = recordedTurns(trace);
   const turns = recorded?.slice(0, step).filter(validTurn) ?? [];
   const candidate = recorded?.[step - 1];
@@ -458,12 +493,19 @@ function Inspector({ side, title, trace, step }: { side: 'A' | 'B'; title: strin
     if (item.testStatus) testStatus = item.testStatus === 'passed' ? 'Passed' : 'Failed';
   }
   return <article className="inspector">
-    <header><span className={'side side-' + side}>{side}</span><h3>{title}</h3></header>
+    <header><span className={'side side-' + side}>{side}</span><h3>{title}</h3>
+      {tries.length > 1 && <select className="attempt-picker" aria-label={'Run ' + side + ' attempt'} value={attempt} onChange={event => choose(Number(event.target.value))}>
+        {tries.map((item, index) => <option key={index} value={index + 1}>Attempt {index + 1} of {tries.length} · {item.passed ? 'Passed' : 'Failed'}</option>)}
+      </select>}</header>
     <div className="inspector-stats">
       <span>{turn ? <><b>+{turn.tokens.toLocaleString('en-US')} tok</b> ({totalTokens} total)</> : <>{totalTokens} tok total</>}</span>
       <span>{turn ? <><b>+{turn.latencyMs} ms</b> ({totalLatency} ms total)</> : <>{totalLatency} ms total</>}</span>
       <span>Tests: <b className={testStatus === 'Passed' ? 'positive' : testStatus === 'Failed' ? 'negative' : ''}>{testStatus}</b></span>
+      <span title="Run once after the agent finishes. The agent never sees them.">Hidden tests: <b className={trace?.hidden ? trace.hidden.passed ? 'positive' : 'negative' : ''}>{trace?.hidden ? trace.hidden.passed ? 'Passed' : 'Failed' : 'Not recorded'}</b></span>
     </div>
+    {trace?.hidden && <details className="hidden-tests"><summary>Hidden test output</summary>
+      {!!trace.hidden.unverified.length && <p>Unverified: {trace.hidden.unverified.join('; ')}</p>}
+      <pre>{trace.hidden.output || '(no output)'}</pre></details>}
     {!turn ? <p className="missing-turn">{trace && (!recorded || step <= recorded.length)
       ? 'Unverified: missing or invalid recorded turn.' : 'This run has no turn at this step.'}</p> : <div className="turn-detail">
       <section><h4>Retrieved context</h4>{context.length ? <div className="context">

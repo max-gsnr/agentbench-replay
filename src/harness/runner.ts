@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { hiddenTests } from '../tasks/hidden.js';
 import { suite, scriptedEdit } from '../tasks/suite.js';
-import type { AgentConfig, ConfigId, EvalRun, EvalTask, TaskTrace, TraceTurn } from '../types.js';
+import type { AgentConfig, ConfigId, EvalRun, EvalTask, HiddenResult, TaskTrace, TraceTurn } from '../types.js';
+import { maxAttempts, validAttempts } from './attempts.js';
 import { openAIProvider, type AgentAction } from './providers.js';
 import { Workspace } from './tools.js';
 
@@ -31,6 +33,7 @@ async function runTask(task: EvalTask, config: ConfigId, provider?: ReturnType<t
   const workspace = await Workspace.create(task);
   const turns: TraceTurn[] = [];
   let passed = false;
+  let hidden: HiddenResult;
   async function perform({ tool, args, thought, usage }: AgentAction, providerMs = 0) {
     if (tool === 'finish') return;
     const start = performance.now();
@@ -79,27 +82,36 @@ async function runTask(task: EvalTask, config: ConfigId, provider?: ReturnType<t
       }
       await perform({ tool: 'run_tests', args: {}, thought: 'Run the unchanged fixture tests and record their result.' });
     }
+    // The agent is done. Scoring is not one of its turns and adds no latency.
+    hidden = await workspace.score(hiddenTests(task.id));
   } finally {
     await workspace.close();
   }
 
   return {
-    taskId: task.id, title: task.title, passed, turns,
+    taskId: task.id, title: task.title, passed: passed && hidden.passed, hidden, turns,
     tokens: turns.reduce((sum, turn) => sum + turn.tokens, 0),
     cost: turns.reduce((sum, turn) => sum + turn.cost, 0),
     latencyMs: turns.reduce((sum, turn) => sum + turn.latencyMs, 0),
   };
 }
 
-export async function runEval(config: ConfigId, options: { taskIds?: string[]; id?: string; trustProviderCode?: boolean } = {}): Promise<EvalRun> {
+export async function runEval(config: ConfigId, options: { taskIds?: string[]; attempts?: number; id?: string; trustProviderCode?: boolean } = {}): Promise<EvalRun> {
   if (!isConfig(config)) throw new Error('Unknown config: ' + config);
   const selection = selectTasks(options.taskIds);
+  const attempts = options.attempts ?? 1;
+  if (!validAttempts(attempts)) throw new Error('Attempts must be a whole number from 1 to ' + maxAttempts);
   if (config === 'openai-compatible' && !options.trustProviderCode) throw new Error('Live model execution requires --trust-provider-code');
   const provider = config === 'openai-compatible' ? openAIProvider() : undefined;
   const createdAt = new Date().toISOString();
   const tasks: TaskTrace[] = [];
-  for (const task of selection) tasks.push(await runTask(task, config, provider));
-  return { id: options.id ?? config + '-' + randomUUID(), config: configs[config], createdAt, tasks };
+  // Go through the whole selection once per attempt, so that a slow spell on the
+  // machine or provider is spread over tasks. Every attempt starts from a fresh
+  // workspace, and one that throws ends the run: dropping it would bias the rate.
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    for (const task of selection) tasks.push(await runTask(task, config, provider));
+  }
+  return { id: options.id ?? config + '-' + randomUUID(), config: configs[config], createdAt, attempts, tasks };
 }
 
 export async function runScriptedPair() {

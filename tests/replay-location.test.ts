@@ -31,6 +31,16 @@ test('provider labels distinguish local fixtures from live and support legacy re
   assert.equal(providerLabel(undefined), undefined);
 });
 
+test('the chosen attempt is linkable and omitted for the first attempt', () => {
+  const state = { ...readReplayLocation('?runA=a&runB=b&view=diff&task=x&turn=2'), attemptB: 3 };
+  const search = replaySearch('', state);
+  assert.deepEqual(readReplayLocation(search), state);
+  const { attemptB, ...first } = state;
+  assert.equal(new URLSearchParams(replaySearch(search, first)).has('attemptB'), false);
+  assert.equal(new URLSearchParams(replaySearch(search, { ...state, attemptB: 1 })).has('attemptB'), false);
+  assert.equal(readReplayLocation('?attemptA=0&attemptB=x').attemptA, undefined);
+});
+
 test('only view or task navigation produces a new replay history URL', () => {
   const state = readReplayLocation('?flag=keep&runA=a&runB=b&view=diff&task=lru-ttl-cache&turn=4');
   const search = replaySearch('?flag=keep', state);
@@ -46,8 +56,9 @@ test('only view or task navigation produces a new replay history URL', () => {
 
 test('run labels prioritize the agent and score and shorten generated ids', () => {
   const config = configs['ast-lsp-v2'];
-  const run = { config, createdAt: '', passedCount: 7, taskCount: 8 };
+  const run = { config, createdAt: '', passedCount: 7, taskCount: 8, attemptCount: 8 };
   assert.equal(runOptionLabel({ ...run, id: config.id + '-a1b2c3d4-abcd-abcd-abcd-abcdef012345' }), 'AST + Diagnostics · 7/8 · a1b2c3');
+  assert.equal(runOptionLabel({ ...run, id: 'five', passedCount: 33, attemptCount: 40 }), 'AST + Diagnostics · 33/40 (8 tasks × 5) · five');
   assert.equal(runOptionLabel({ ...run, id: config.id }), 'AST + Diagnostics · 7/8 · Demo');
-  assert.equal(runOptionLabel({ ...run, id: 'comparison-2', passedCount: 0, taskCount: 0 }), 'AST + Diagnostics · 0/0 · comparison-2');
+  assert.equal(runOptionLabel({ ...run, id: 'comparison-2', passedCount: 0, taskCount: 0, attemptCount: 0 }), 'AST + Diagnostics · 0/0 · comparison-2');
 });

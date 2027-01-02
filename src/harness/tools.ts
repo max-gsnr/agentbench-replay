@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
-import type { EvalTask, ToolName, TraceTurn } from '../types.js';
+import type { EvalTask, HiddenResult, ToolName, TraceTurn } from '../types.js';
 import { codeSide, importedNames, standInModule } from './isolation.js';
 import { childReporter, type ReportRecord } from './test-reporter.js';
 
@@ -109,11 +109,11 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
-async function nativeTests(cwd: string, testRoot: string, isolated: boolean): Promise<Result> {
-  const permissions = ['--disable-warning=ExperimentalWarning', permissionFlag,
-    '--allow-fs-read=' + cwd, '--allow-fs-read=' + typescriptRoot];
+async function nativeTests(cwd: string, testRoot: string, sources: string[], isolated: boolean): Promise<Result> {
+  const permissions = (...paths: string[]) => ['--disable-warning=ExperimentalWarning', permissionFlag,
+    ...[...paths, typescriptRoot].map(path => '--allow-fs-read=' + path)];
   const env = { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' };
-  const child = spawn(process.execPath, [...permissions,
+  const child = spawn(process.execPath, [...permissions(cwd),
     '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
   ], { cwd: testRoot, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', isolated ? 'pipe' : 'ignore'] });
   // Authenticate reporter records.
@@ -121,8 +121,9 @@ async function nativeTests(cwd: string, testRoot: string, isolated: boolean): Pr
   const pipes = child.stdio as unknown as (Socket | null)[];
   pipes[5]?.on('error', () => {}).end(key);
   // The code under test gets one end of a socket and no other descriptor of
-  // the test process. Drop our copy so that either side notices the other exit.
-  const code = isolated && pipes[6] ? spawn(process.execPath, [...permissions, '--input-type=module', '--eval', codeSide],
+  // the test process. It can read its own source but no tests, which would
+  // give away expected values. Drop our copy so that either side notices the other exit.
+  const code = isolated && pipes[6] ? spawn(process.execPath, [...permissions(join(cwd, 'node_modules'), ...sources), '--input-type=module', '--eval', codeSide],
     { cwd, env, stdio: [pipes[6], 'pipe', 'pipe'] }) : undefined;
   pipes[6]?.destroy();
 
@@ -154,12 +155,12 @@ async function nativeTests(cwd: string, testRoot: string, isolated: boolean): Pr
     return testResult(1, false, '', '', (error as Error).message, '', undefined, undefined, records);
   } finally { clearTimeout(timer); }
 
-  const join = (index: number) => {
+  const combine = (index: number) => {
     const parts = streams.map(pair => pair[index].close());
     return { prefix: parts.map(part => part.prefix).join(''), digest: parts.map(part => part.digest).filter(Boolean).join('+'),
       invalidBytes: parts.map(part => part.invalidBytes).filter(Boolean).join('+') || undefined };
   };
-  const a = join(0), b = join(1), c = report.close();
+  const a = combine(0), b = combine(1), c = report.close();
   const stdoutSegments = workspaceSegments(a.prefix, testRoot, cwd), stderrSegments = workspaceSegments(b.prefix, testRoot, cwd);
   const exitCode = timedOut ? 124 : codes.every(value => value === 0) ? 0 : codes.find(value => value) ?? 1;
   return testResult(exitCode, exitCode === 0 && passed,
@@ -240,6 +241,29 @@ export class Workspace {
     await rm(this.cwd, { recursive: true, force: true });
   }
 
+  private async execute(tests: string) {
+    // Node resolves imported modules through symlinks before enforcing read permissions.
+    const cwd = await realpath(this.cwd), testRoot = join(cwd, '.tests');
+    const names = importedNames(tests);
+    await mkdir(testRoot, { recursive: true });
+    await writeFile(join(testRoot, 'main.test.mjs'), tests);
+    if (names) await writeFile(join(testRoot, 'main.mjs'), standInModule(names, cwd));
+    const sources = this.paths.filter(path => path !== 'main.test.mjs').map(path => join(cwd, path));
+    return await nativeTests(cwd, testRoot, sources, names !== undefined);
+  }
+
+  /** Run tests the agent never sees. Call once, after its last action. */
+  async score(tests: string): Promise<HiddenResult> {
+    const version = createHash('sha256').update(tests).digest('hex').slice(0, 16);
+    try {
+      const { output, testStatus, testOutput } = await this.execute(tests);
+      return { passed: testStatus === 'passed', version, output, unverified: testOutput?.unverified ?? [] };
+    } catch (error) {
+      return { passed: false, version, output: error instanceof Error ? error.message : String(error),
+        unverified: ['hidden tests did not run'] };
+    }
+  }
+
   async run(name: ToolName, args: Record<string, string>): Promise<Result> {
     const ok = (output: string, context?: TraceTurn['context']): Result =>
       context === undefined ? { output, exitCode: 0 } : { output, exitCode: 0, context };
@@ -313,13 +337,7 @@ export class Workspace {
             throw new Error('Fixture test bytes changed');
           }
           if (this.paths.includes('main.mjs')) await read('main.mjs');
-          // Node resolves imported modules through symlinks before enforcing read permissions.
-          const cwd = await realpath(this.cwd), testRoot = join(cwd, '.tests');
-          const names = importedNames(this.tests);
-          await mkdir(testRoot, { recursive: true });
-          await writeFile(join(testRoot, 'main.test.mjs'), tests);
-          if (names) await writeFile(join(testRoot, 'main.mjs'), standInModule(names, cwd));
-          return await nativeTests(cwd, testRoot, names !== undefined);
+          return await this.execute(this.tests);
         }
       }
     };

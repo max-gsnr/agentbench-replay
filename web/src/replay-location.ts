@@ -4,25 +4,33 @@ export interface ReplayLocation {
   view: 'overview' | 'diff';
   task: string;
   turn: number;
+  /** One-based attempt shown on each side. Omitted for the first. */
+  attemptA?: number;
+  attemptB?: number;
 }
 
 export function readReplayLocation(search: string): ReplayLocation {
   const params = new URLSearchParams(search);
-  const rawTurn = params.get('turn') ?? '';
-  const turn = /^\d+$/.test(rawTurn) ? Number(rawTurn) : 0;
+  const positive = (key: string) => {
+    const raw = params.get(key) ?? '';
+    const value = /^\d+$/.test(raw) ? Number(raw) : 0;
+    return Number.isSafeInteger(value) && value > 0 ? value : 1;
+  };
+  const attemptA = positive('attemptA'), attemptB = positive('attemptB');
   return {
     runA: params.get('runA') ?? '',
     runB: params.get('runB') ?? '',
     view: params.get('view') === 'diff' ? 'diff' : 'overview',
     task: params.get('task') ?? '',
-    turn: Number.isSafeInteger(turn) && turn > 0 ? turn : 1,
+    turn: positive('turn'),
+    ...(attemptA > 1 && { attemptA }), ...(attemptB > 1 && { attemptB }),
   };
 }
 
 export function replaySearch(search: string, location: ReplayLocation) {
   const params = new URLSearchParams(search);
-  for (const [key, value] of Object.entries(location)) {
-    if (value) params.set(key, String(value));
+  for (const [key, value] of Object.entries({ attemptA: 1, attemptB: 1, ...location })) {
+    if (value && !(key.startsWith('attempt') && value === 1)) params.set(key, String(value));
     else params.delete(key);
   }
   return '?' + params.toString();

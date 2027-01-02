@@ -111,6 +111,9 @@ td { color: var(--muted); font-size: 12px; }
 .regressed { background: #35252b; color: var(--red); }
 .both_passed { background: #263146; color: #b2c8ff; }
 .both_failed { background: #392e24; color: #f7c993; }
+.inconclusive { background: #2c2f36; color: var(--muted); }
+.metric-interval { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.attempt-picker { margin-left: auto; max-width: 60%; border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; font-size: 12px; }
 .row-arrow { font-size: 17px; width: 25px; height: 25px; border-radius: 4px; }
 .banner, .empty { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); padding: 14px; color: var(--muted); }
 .banner { margin-top: 10px; }
@@ -153,6 +156,10 @@ td { color: var(--muted); font-size: 12px; }
 .inspector-stats b { color: var(--fg); }
 .inspector-stats .positive { color: var(--green); }
 .inspector-stats .negative { color: var(--red); }
+.hidden-tests { padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.hidden-tests summary { color: var(--muted); font: 500 11px var(--mono); }
+.hidden-tests pre { margin-top: 8px; }
+.scoring-note { display: block; margin-top: 4px; color: var(--muted); }
 .turn-detail { padding: 12px; display: grid; gap: 12px; min-width: 0; }
 .turn-detail section { min-width: 0; }
 .turn-detail h4 { color: var(--muted); font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; margin: 0 0 6px; display: flex; justify-content: space-between; gap: 5px; }

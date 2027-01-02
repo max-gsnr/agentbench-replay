@@ -26,7 +26,7 @@ This is a measurement tool. If two agents are compared with it, the differences 
 5. Extensible
 6. Fast
 
-Accept a performance change only if it preserves everything above it. Native execution in subprocesses is the only execution path, and the tests never share a process with the code they test. Do not add code that recognizes a fixture, substitutes another runtime, or runs tasks concurrently while recording latency. The 100x target in older log rounds was an experiment, not a goal.
+Accept a performance change only if it preserves everything above it. Native execution in subprocesses is the only execution path, and the tests never share a process with the code they test. Hidden tests decide the score and must never reach an agent or the code under test. Do not add code that recognizes a fixture, substitutes another runtime, or runs tasks concurrently while recording latency. The 100x target in older log rounds was an experiment, not a goal.
 
 Check harness changes with `npm run -s bench:paired -- <checkout>`. Evidence must match and `medianAgentLatencyPerTaskMs` must tell the same story about the agents. Append each decision to the [log](PERF_DECISION_LOG.md) and keep raw samples in `docs/performance/`.
 
@@ -35,5 +35,6 @@ Check harness changes with `npm run -s bench:paired -- <checkout>`. Evidence mus
 - Use `npm test` and `npm run build` for full verification. For focused tests use e.g. `node --import tsx --test tests/harness.test.ts`.
 - Native tests resolve symlinked temporary roots before granting access to the workspace. Keep permission grants limited to the workspace and TypeScript.
 - Preserve the two checked-in recordings when experimenting. `npm run generate-runs` overwrites both. Use a fresh output path or in-memory `runScriptedPair()` for comparisons.
+- Attempts at a task share its ID in `EvalRun.tasks`. Group them with `groupAttempts`, never drop a failed or interrupted attempt, and do not claim a change that `compareOutcomes` calls inconclusive.
 - Check both pass outcomes and trace completeness. A known divergence can coexist with an unverified comparison.
 - Keep provider execution opt-in and CLI-only.

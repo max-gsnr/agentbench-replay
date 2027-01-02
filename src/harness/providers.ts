@@ -43,7 +43,7 @@ export function openAIProvider() {
         model: process.env.OPENAI_MODEL ?? 'gpt-4.1-mini',
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: 'Repair the coding fixture. Reply with JSON {thought,tool,args}. thought is a short action summary, not private reasoning. Tools: list_files {}; read_file {file}; grep_search {query}; ast_chunk_search {query}; lsp_diagnostics {}; apply_edit {file:"main.mjs",match,replacement} (match exactly one literal); run_tests {}; finish {}. Args must be strings. Tests are read-only. Run tests after edits.' },
+          { role: 'system', content: 'Repair the coding fixture. Reply with JSON {thought,tool,args}. thought is a short action summary, not private reasoning. Tools: list_files {}; read_file {file}; grep_search {query}; ast_chunk_search {query}; lsp_diagnostics {}; apply_edit {file:"main.mjs",match,replacement} (match exactly one literal); run_tests {}; finish {}. Args must be strings. Tests are read-only. Run tests after edits. Fix the described behavior in general: further tests with other inputs decide the result.' },
           { role: 'user', content: JSON.stringify({ task: { title: task.title, description: task.description }, turns: turns.map(providerTurn) }) },
         ],
       }),
