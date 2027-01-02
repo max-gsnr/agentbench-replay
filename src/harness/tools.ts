@@ -5,12 +5,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, open, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { createTwoFilesPatch } from 'diff';
 import ts from 'typescript';
 import type { EvalTask, ToolName, TraceTurn } from '../types.js';
+import { codeSide, importedNames, standInModule } from './isolation.js';
 import { childReporter, type ReportRecord } from './test-reporter.js';
 
 const typescriptRoot = dirname(createRequire(import.meta.url).resolve('typescript/package.json'));
@@ -107,51 +109,68 @@ function testResult(code: number, passed: boolean, report: string, stdout = '', 
     exitCode: passed ? 0 : code || 1, testStatus: passed ? 'passed' : 'failed' };
 }
 
-function nativeTests(cwd: string): Promise<Result> {
-  return new Promise(resolve => {
-    const child = spawn(process.execPath, [
-      '--disable-warning=ExperimentalWarning', permissionFlag,
-      '--allow-fs-read=' + cwd, '--allow-fs-read=' + typescriptRoot,
-      '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
-    ], {
-      cwd, env: { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' },
-      stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
-    });
-    // Authenticate reporter records. The code under test can write to the same pipe.
-    const key = randomUUID();
-    (child.stdio as unknown as NodeJS.WritableStream[])[5].on('error', () => {}).end(key);
-    const stdout = captureStream(), stderr = captureStream(), report = capture();
-    const records = reportRecords();
-    let passed = false, complete = false;
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, testTimeout);
-    child.stdout!.on('data', stdout.write);
-    child.stderr!.on('data', stderr.write);
-    (child.stdio[3] as NodeJS.ReadableStream).setEncoding('utf8').on('data', report.write);
-    createInterface({ input: child.stdio[4] as NodeJS.ReadableStream }).on('line', line => {
-      try {
-        if (!line.startsWith(key)) throw new Error('Unauthenticated record');
-        const value = JSON.parse(line.slice(key.length));
-        if (typeof value === 'boolean') { passed = value; complete = true; }
-        else records.write(value);
-      } catch { records.write({ unverified: 'invalid reporter record' }); }
-    });
-    child.on('error', error => { clearTimeout(timer); resolve(testResult(1, false, '', '', error.message,
-      '', undefined, undefined, records)); });
-    child.on('close', code => {
-      clearTimeout(timer);
-      const a = stdout.close(), b = stderr.close(), c = report.close();
-      const stdoutSegments = workspaceSegments(a.prefix, cwd), stderrSegments = workspaceSegments(b.prefix, cwd);
-      resolve(testResult(timedOut ? 124 : code ?? 1, code === 0 && !timedOut && passed,
-        c.prefix.trimEnd(), stdoutSegments?.join('<workspace>') ?? a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
-        [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
-        a.invalidBytes, b.invalidBytes, records, complete, stdoutSegments, stderrSegments));
-    });
+async function nativeTests(cwd: string, testRoot: string, isolated: boolean): Promise<Result> {
+  const permissions = ['--disable-warning=ExperimentalWarning', permissionFlag,
+    '--allow-fs-read=' + cwd, '--allow-fs-read=' + typescriptRoot];
+  const env = { PATH: dirname(process.execPath), NO_COLOR: '1', TZ: 'UTC', LANG: 'C.UTF-8' };
+  const child = spawn(process.execPath, [...permissions,
+    '--test', '--experimental-test-isolation=none', '--test-reporter=' + childReporter, 'main.test.mjs',
+  ], { cwd: testRoot, env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', isolated ? 'pipe' : 'ignore'] });
+  // Authenticate reporter records.
+  const key = randomUUID();
+  const pipes = child.stdio as unknown as (Socket | null)[];
+  pipes[5]?.on('error', () => {}).end(key);
+  // The code under test gets one end of a socket and no other descriptor of
+  // the test process. Drop our copy so that either side notices the other exit.
+  const code = isolated && pipes[6] ? spawn(process.execPath, [...permissions, '--input-type=module', '--eval', codeSide],
+    { cwd, env, stdio: [pipes[6], 'pipe', 'pipe'] }) : undefined;
+  pipes[6]?.destroy();
+
+  const children = [child, ...(code ? [code] : [])];
+  // Capture each process separately. Their relative timing is not evidence.
+  const streams = children.map(() => [captureStream(), captureStream()]);
+  const report = capture(), records = reportRecords();
+  let passed = false, complete = false, timedOut = false;
+  const stop = () => children.forEach(process => process.kill('SIGKILL'));
+  const timer = setTimeout(() => { timedOut = true; stop(); }, testTimeout);
+  children.forEach((process, i) => {
+    process.stdout?.on('data', streams[i][0].write);
+    process.stderr?.on('data', streams[i][1].write);
   });
+  pipes[3]?.setEncoding('utf8').on('data', report.write);
+  if (pipes[4]) createInterface({ input: pipes[4] }).on('line', line => {
+    try {
+      if (!line.startsWith(key)) throw new Error('Unauthenticated record');
+      const value = JSON.parse(line.slice(key.length));
+      if (typeof value === 'boolean') { passed = value; complete = true; }
+      else records.write(value);
+    } catch { records.write({ unverified: 'invalid reporter record' }); }
+  });
+  let codes: (number | null)[];
+  try {
+    codes = await Promise.all(children.map(async process => (await once(process, 'close'))[0] as number | null));
+  } catch (error) {
+    stop();
+    return testResult(1, false, '', '', (error as Error).message, '', undefined, undefined, records);
+  } finally { clearTimeout(timer); }
+
+  const join = (index: number) => {
+    const parts = streams.map(pair => pair[index].close());
+    return { prefix: parts.map(part => part.prefix).join(''), digest: parts.map(part => part.digest).filter(Boolean).join('+'),
+      invalidBytes: parts.map(part => part.invalidBytes).filter(Boolean).join('+') || undefined };
+  };
+  const a = join(0), b = join(1), c = report.close();
+  const stdoutSegments = workspaceSegments(a.prefix, testRoot, cwd), stderrSegments = workspaceSegments(b.prefix, testRoot, cwd);
+  const exitCode = timedOut ? 124 : codes.every(value => value === 0) ? 0 : codes.find(value => value) ?? 1;
+  return testResult(exitCode, exitCode === 0 && passed,
+    c.prefix.trimEnd(), stdoutSegments?.join('<workspace>') ?? a.prefix, stderrSegments?.join('<workspace>') ?? b.prefix,
+    [a.digest, b.digest, c.digest].some(Boolean) ? [a.digest, b.digest, c.digest].join(':') : '',
+    a.invalidBytes, b.invalidBytes, records, complete, stdoutSegments, stderrSegments);
 }
 
-function workspaceSegments(text: string, cwd: string) {
-  return text.includes(cwd) ? text.split(cwd) : undefined;
+function workspaceSegments(text: string, ...roots: string[]) {
+  const segments = roots.reduce((parts, root) => parts.flatMap(part => part.split(root)), [text]);
+  return segments.length > 1 ? segments : undefined;
 }
 
 async function nativeSyntaxCheck(cwd: string): Promise<Result> {
@@ -295,7 +314,12 @@ export class Workspace {
           }
           if (this.paths.includes('main.mjs')) await read('main.mjs');
           // Node resolves imported modules through symlinks before enforcing read permissions.
-          return await nativeTests(await realpath(this.cwd));
+          const cwd = await realpath(this.cwd), testRoot = join(cwd, '.tests');
+          const names = importedNames(this.tests);
+          await mkdir(testRoot, { recursive: true });
+          await writeFile(join(testRoot, 'main.test.mjs'), tests);
+          if (names) await writeFile(join(testRoot, 'main.mjs'), standInModule(names, cwd));
+          return await nativeTests(cwd, testRoot, names !== undefined);
         }
       }
     };

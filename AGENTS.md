@@ -26,7 +26,7 @@ This is a measurement tool. If two agents are compared with it, the differences 
 5. Extensible
 6. Fast
 
-Accept a performance change only if it preserves everything above it. Native execution in a subprocess is the only execution path. Do not add code that recognizes a fixture, substitutes another runtime, or runs tasks concurrently while recording latency. The 100x target in older log rounds was an experiment, not a goal.
+Accept a performance change only if it preserves everything above it. Native execution in subprocesses is the only execution path, and the tests never share a process with the code they test. Do not add code that recognizes a fixture, substitutes another runtime, or runs tasks concurrently while recording latency. The 100x target in older log rounds was an experiment, not a goal.
 
 Check harness changes with `npm run -s bench:paired -- <checkout>`. Evidence must match and `medianAgentLatencyPerTaskMs` must tell the same story about the agents. Append each decision to the [log](PERF_DECISION_LOG.md) and keep raw samples in `docs/performance/`.
 

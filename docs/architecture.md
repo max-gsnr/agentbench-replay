@@ -9,7 +9,8 @@ flowchart LR
   API -->|scripted rerun| Eval
   Tasks[Fixture suite] --> Eval
   Eval -->|one per task| WS[Workspace]
-  WS --> Native[Node subprocess]
+  WS --> Native[Test process]
+  Native <-->|calls and values| Code[Process for code under test]
   Native --> Reports[Test reporter]
   Reports -->|test evidence| Trace[EvalRun]
   WS -->|retrieval and patches| Trace
@@ -26,9 +27,19 @@ flowchart LR
 1. **Choose the work.** [The CLI](../src/cli/index.ts) and [the HTTP server](../src/server/index.ts) share [runEval](../src/harness/runner.ts). Tasks run one at a time in selection order, so they do not compete for the machine while their latency is recorded. The optional [live provider](../src/harness/providers.ts) requires explicit CLI authorization. The web trigger accepts scripted configurations only.
 2. **Apply a candidate repair.** [The suite](../src/tasks/suite.ts) packages starter code, tests and predetermined edits. The grep policy reads the implementation. The AST policy reads the tests and checks syntax. The policies can receive different patches, so their score gap alone cannot establish the effect of retrieval strategy.
 3. **Record each tool call.** A fresh [Workspace](../src/harness/tools.ts) writes temporary fixture files. Only `main.mjs` accepts edits, and each literal match must be unique. The runner records tool arguments, retrieved context, output, patches, usage and timing. A successful edit invalidates an earlier pass. The runner closes the workspace in a finally block.
-4. **Run the fixture tests.** Every policy and task uses the same path: check that the fixture tests are unchanged, then start a fresh Node subprocess with restricted file reads and a timeout. Nothing in the harness recognizes a particular fixture. The [reporter](../src/harness/test-reporter.ts) produces readable TAP, retained results, canonical records and uncertainty reasons. Its records carry a one-time key, so code under test cannot write its own verdict. It still shares a process with that code. See the [known limits](../PERF_DECISION_LOG.md#known-limits).
+4. **Run the fixture tests.** Every policy and task uses the same path: check that the fixture tests are unchanged, then start fresh Node subprocesses with restricted file reads and a timeout. The tests and the code they test run in separate processes. In the test process, `./main.mjs` is a [generated stand-in](../src/harness/isolation.ts) that forwards calls over a socket. Nothing in the harness recognizes a particular fixture. The [reporter](../src/harness/test-reporter.ts) produces readable TAP, retained results, canonical records and uncertainty reasons. Its records carry a one-time key, and the code under test has no access to the assertions, runner or report pipes. See [writing tests](#writing-fixture-tests) and the [known limits](../PERF_DECISION_LOG.md#known-limits).
 5. **Save and compare.** The [schema](../src/types.ts) nests turns inside task traces inside a run. [RunStore](../src/harness/store.ts) caches immutable recordings and summaries. [diffRuns](../src/harness/diff.ts) compares only shared task IDs in left-side order and pairs turns by array position. Metrics use B minus A. Timing, cost, token counts and action summaries do not decide tool equality.
 6. **Inspect the evidence.** [App](../web/src/main.tsx) fetches a diff and both recordings. Overview groups pass outcomes. Inspector shows each side's evidence at the same one-based turn. [URL helpers](../web/src/replay-location.ts) preserve the selected pair, task, view and turn. A rerun creates a new recording using the selected scripted configuration and task IDs.
+
+### Writing fixture tests
+
+Tests call the code as if it were local. Return values, callbacks, class instances, promises, in-place changes to arguments and errors all work, and calls made in the same tick stay in the same tick. These differences remain:
+
+- Import names directly: `import { Cache } from './main.mjs'`. Namespace and dynamic imports are rejected.
+- Plain data is copied. Changes the code makes to an argument during a call are copied back. Changes made later, after an `await` or through a retained reference, are not. Return the value instead.
+- Mocked globals and timers in the test do not affect the code. Pass a clock or callback, as the cache fixture does.
+- A test class cannot extend a class from the code. This throws an error.
+- Prefer asserting on data. A failed assertion on a class instance does not show its fields.
 
 ### Reading the demo
 
