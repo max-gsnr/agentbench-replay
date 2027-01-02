@@ -38,3 +38,4 @@ Check harness changes with `npm run -s bench:paired -- <checkout>`. Evidence mus
 - Attempts at a task share its ID in `EvalRun.tasks`. Group them with `groupAttempts`, never drop a failed or interrupted attempt, and do not claim a change that `compareOutcomes` calls inconclusive.
 - Check both pass outcomes and trace completeness. A known divergence can coexist with an unverified comparison.
 - Keep provider execution opt-in and CLI-only.
+- Benchmark challenges must stay deterministic by seed, have one verifiable answer, and never expose `expect` to a model. A change to generation, instructions or grading gives a new benchmark key, so old runs no longer rank with new ones.

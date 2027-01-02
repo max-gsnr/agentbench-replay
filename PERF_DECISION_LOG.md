@@ -1067,3 +1067,21 @@ Coverage of the chosen method dips to 91% when most attempts pass, so it is labe
 **Measurements.** [Eleven pairs](docs/performance/round-24-attempts-vs-round-23.json) against Round 23 (`3ca4e1e`) on Node 24.16.0, Apple M5. Agent evidence is identical. AST minus Grep is +34.6 ms before and +34.3 ms after, and suite time is 3652 ms before and 3622 ms after. All 88 tests pass on Node 24.16.0 and 22.12.0. No live provider was called.
 
 **Still open.** Intervals cover repeats of these eight tasks, not other tasks. Eight comparisons at once will sometimes produce a false change. A provider error ends a live run without saving it, which becomes more likely with more attempts. Recording such errors needs a decision on whether they count against the agent.
+
+## Round 25 — benchmarks for local models
+
+**Goal.** Rank any number of locally finetuned models on a chosen use case, at a difficulty that suits them, and tell a smaller model that does as well from one that is worse.
+
+**Change.** `bench` runs models from any OpenAI-compatible server on file finding, file sorting, writing, image reading or coding, each with three difficulty levels. Challenges come from a seed or from your own JSON file and folders. `rank` and the Leaderboard tab compare any number of runs. The existing `run` path and its fixtures are unchanged.
+
+**Same test for every model.** A benchmark key hashes the challenges, instructions and grading. Runs with different keys are not ranked together. Models run one after another, and a warm-up request keeps loading time out of the results. Grading data is never sent to a model.
+
+**Whose failure.** Malformed replies, a full context and replies over the time limit count against the model. An unreachable server, or one that rejects the first request (for example, images sent to a text model), stops the run instead. No results are saved for that model.
+
+**Verdicts.** An exact paired sign-flip test compares each model with the first and is corrected for every pair, because the first is chosen after seeing the results. A seeded test with 50 challenges requires that two or eight equally good models are called different in at most 7% of trials, and that a 40-point gap is found in more than 90%.
+
+**Real model.** `qwen2.5-coder-14b` in LM Studio completed file finding, sorting, writing and coding. Its failures changed two things: the search tool now says that it matches plain text in file contents, and the file task now asks for the path as listed, after the model invented a parent folder. Image challenges were tested only with a simulated model, because the local one is text-only. These runs were too small to judge the model.
+
+**Measurements.** [Eleven pairs](docs/performance/round-25-benchmarks-vs-round-24.json) against Round 24 (`36ff294`) on Node 24.16.0, Apple M5. Agent evidence is identical. AST minus Grep is +18.1 ms before and +18.0 ms after, and suite time is 1922 ms before and 1912 ms after. All 100 tests pass on Node 24.16.0 and 22.12.0. An earlier run alongside the local model had three test timeouts, which disappeared on an idle machine.
+
+**Still open.** Writing rules measure instruction following, not quality. Generated images and documents are simple. Coding has only 3 to 5 tasks per level, too few to separate similar models. The time limit for a reply is not part of the key, so use the same one for every model. A run that stops early must be started again.

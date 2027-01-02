@@ -339,6 +339,7 @@ export class Workspace {
           if (this.paths.includes('main.mjs')) await read('main.mjs');
           return await this.execute(this.tests);
         }
+        default: throw new Error('Tool not available: ' + name);
       }
     };
     try {

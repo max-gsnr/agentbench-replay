@@ -1,9 +1,9 @@
 {
   "cli": {
-    "summary": "Dispatch list-tasks, run, diff and serve. Check output paths before evaluating. Only --force can replace an explicit output file.",
+    "summary": "Dispatch list-tasks, run, bench, rank, diff and serve. Check output paths before evaluating. Only --force can replace an explicit output file.",
     "code": ["src/cli/index.ts#main", "src/harness/store.ts#requireUnusedRunPath"],
     "tests": ["CLI refuses to clobber", "CLI subcommand help"],
-    "links": {"invokes": ["evaluation", "comparison"], "starts": ["api"], "uses": ["storage"]}
+    "links": {"invokes": ["evaluation", "comparison", "models", "ranking"], "starts": ["api"], "uses": ["storage"]}
   },
   "fixtures": {
     "summary": "Eight synthetic JavaScript repairs. Each fixture supplies main.mjs, unchanged main.test.mjs and replacement text. partialA and partialB encode intentional misses.",
@@ -115,17 +115,17 @@
     "links": {"supplies": ["inspector"]}
   },
   "api": {
-    "summary": "Local HTTP server serves web/dist, validates host and origin, handles GET /api/tasks, /api/runs, /api/runs/:id and /api/diff?a=&b=. POST /api/runs/trigger permits one scripted run at a time.",
+    "summary": "Local HTTP server serves web/dist, validates host and origin, handles GET /api/tasks, /api/runs, /api/runs/:id, /api/diff?a=&b= and /api/ranking?benchmark=. POST /api/runs/trigger permits one scripted run at a time.",
     "code": ["src/server/index.ts#createApp", "src/server/index.ts#validateApiRequest", "web/src/main.tsx#api"],
     "tests": ["HTTP API lists"],
-    "links": {"invokes": ["evaluation", "comparison"], "uses": ["storage", "cache"], "reads": ["fixtures"]}
+    "links": {"invokes": ["evaluation", "comparison", "ranking"], "uses": ["storage", "cache"], "reads": ["fixtures"]}
   },
   "replay": {
-    "summary": "React App selects recordings, loads a diff and both traces, synchronizes one-based turns with URL history and switches between Suite Overview and Time-Travel Diff.",
+    "summary": "React App selects recordings, loads a diff and both traces, synchronizes one-based turns with URL history and switches between Suite Overview, Time-Travel Diff and Leaderboard.",
     "code": ["web/src/main.tsx#App", "web/src/main.tsx#RunPicker", "web/src/replay-location.ts#readReplayLocation", "web/src/replay-location.ts#replayNavigationSearch", "web/src/provider.ts#providerLabel", "web/src/run-label.ts#runOptionLabel"],
     "resources": ["web/src/styles.css", "web/vite.config.ts", "web/index.html", "web/tsconfig.json"],
     "tests": ["replay URLs", "only view or task", "provider labels", "run labels"],
-    "links": {"uses": ["api", "rerun"], "displays": ["metrics", "inspector"]}
+    "links": {"uses": ["api", "rerun"], "displays": ["metrics", "inspector", "ranking"]}
   },
   "metrics": {
     "summary": "Overview filters outcomes and formats pass@1, average tokens, total cost, average latency and turns. A positive pass rate delta is favorable. Other measures favor decreases.",
@@ -151,6 +151,25 @@
     "resources": ["PERF_DECISION_LOG.md"],
     "tests": ["scripted pair reproduces"],
     "links": {"measures": ["evaluation", "storage", "comparison", "api"]}
+  },
+  "challenges": {
+    "summary": "Use-case challenges with three difficulty levels: find-file, sort-files, writing, image and coding. Generated from a seed or loaded from a JSON file. Grading data is never sent to a model.",
+    "code": ["src/bench/generate.ts#generateChallenges", "src/bench/coding.ts#codingChallenges", "src/bench/custom.ts#loadChallenges", "src/bench/grade.ts#grade", "src/bench/types.ts#Challenge"],
+    "resources": ["docs/benchmarks.md", "examples/my-tasks.json"],
+    "tests": ["generated file challenges", "the same seed gives", "custom challenges load", "grading is strict"],
+    "links": {"reuses": ["fixtures"]}
+  },
+  "models": {
+    "summary": "bench runs models on any OpenAI-compatible server, one at a time. Malformed replies cost a turn. An unreachable server stops the run, so its failures never count against a model.",
+    "code": ["src/bench/run.ts#runBenchmark", "src/bench/run.ts#describeBenchmark", "src/bench/model.ts#modelClient", "src/bench/model.ts#parseAction", "src/bench/folder.ts#Folder"],
+    "tests": ["every task type and difficulty", "malformed replies cost", "server trouble is retried", "model servers get no", "moving files cannot"],
+    "links": {"attempts": ["challenges"], "uses": ["workspace"], "writes": ["trace"]}
+  },
+  "ranking": {
+    "summary": "Rank any number of runs with the same benchmark key. A paired sign-flip test, corrected for the number of models, decides whether a gap to the first exceeds chance.",
+    "code": ["src/harness/ranking.ts#rankRuns", "src/harness/ranking.ts#pairedChance", "web/src/main.tsx#Leaderboard"],
+    "tests": ["any number of runs rank", "equally good models", "the CLI benches several"],
+    "links": {"reads": ["storage"], "uses": ["attempts"]}
   },
   "ontology": {
     "summary": "npm run -s map combines these concepts with source declarations, imports and tests. Special indexing covers task IDs, tool cases and embedded reporter functions.",

@@ -21,7 +21,7 @@ export function groupAttempts(run: EvalRun) {
 
 export function summarizeRun(run: EvalRun): RunSummary {
   return {
-    id: run.id, config: run.config, createdAt: run.createdAt,
+    id: run.id, config: run.config, createdAt: run.createdAt, ...(run.benchmark && { benchmark: run.benchmark }),
     taskCount: new Set(run.tasks.map(task => task?.taskId)).size, attemptCount: run.tasks.length,
     passedCount: run.tasks.filter(task => task?.passed === true).length,
   };

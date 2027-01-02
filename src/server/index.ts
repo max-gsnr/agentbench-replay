@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { extname, resolve, sep } from 'node:path';
 import { maxAttempts, validAttempts } from '../harness/attempts.js';
 import { diffRuns } from '../harness/diff.js';
+import { rankRuns } from '../harness/ranking.js';
 import { isConfig, runEval, selectTasks } from '../harness/runner.js';
 import { RunStore } from '../harness/store.js';
 import { suite } from '../tasks/suite.js';
@@ -162,6 +163,14 @@ export function createApp(options: { runsDir?: string; webDir?: string; host?: s
           throw new RequestError(404, 'Run not found');
         }
         return responses.send(res, key, [left, right], () => diffRuns(left, right));
+      }
+      if (req.method === 'GET' && path === '/api/ranking') {
+        const key = url.searchParams.get('benchmark');
+        if (!key) throw new RequestError(400, 'Specify a benchmark');
+        const ids = (await store.list()).filter(run => run.benchmark?.key === key).map(run => run.id);
+        const runs = (await Promise.all(ids.map(id => store.get(id)))).filter(run => run !== undefined);
+        if (!runs.length) throw new RequestError(404, 'No runs of this benchmark');
+        return responses.send(res, path + '?' + key, runs, () => rankRuns(runs));
       }
       if (path.startsWith('/api/')) throw new RequestError(404, 'Endpoint not found');
       if (req.method !== 'GET' && req.method !== 'HEAD') throw new RequestError(405, 'Method not allowed');

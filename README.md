@@ -1,6 +1,6 @@
 # AgentBench Replay
 
-A local-first evaluation harness for coding agents. Compare two runs against the same bug-fix tasks, then replay their retrieved code, edits, and test output turn by turn.
+A local-first benchmark for your own models. Choose a use case (finding files, sorting files, writing, reading images or coding) and a difficulty, rank any number of models on identical challenges, then replay any two of them turn by turn.
 
 ## Quickstart
 
@@ -14,6 +14,16 @@ npm run serve
 Open **http://127.0.0.1:4173**. The checked-in recordings are executions of two **scripted** local agents, not transcripts from a model. Suite Overview compares the shared tasks; open any row to scrub its synchronized trace. Use **← / →** to step, or **Jump to Divergence** to find the first meaningful tool-level difference. Choose Run A or Run B next to **Live Re-run** to replay that recording's scripted config and task selection. Use **Refresh** to load recordings added by the CLI without leaving the trace.
 
 The default comparison is **5/8 → 7/8**: three improvements, one regression, and four tasks that both passed. No task failed both in that pairing; select **Baseline · Grep** on both sides to see the **Both Failed** view. New runs are also scored by hidden tests that the agent never sees, and a task passes only if both sets pass. The bundled recordings predate them. Each task gets one attempt unless you pass `--attempts`. Local token counts are approximate, and costs use a fixed illustrative rate ($1.50 per million tokens), not provider billing. Latencies measure execution and will vary between machines.
+
+## Benchmark your own models
+
+Start your model server (LM Studio, Ollama or any other OpenAI-compatible server), then:
+
+```sh
+npm run cli -- bench --type find-file --difficulty easy --count 50 --model my-finetune --model base-model
+```
+
+This ranks the models and says which gaps are larger than chance. The **Leaderboard** tab shows every run of the same benchmark. You can also [write your own challenges](docs/benchmarks.md#writing-your-own-challenges) from your real files. See the [benchmark guide](docs/benchmarks.md) for use cases, difficulty levels, options and limits.
 
 ## CLI
 
@@ -56,6 +66,7 @@ See the [architecture walkthrough and code map](docs/architecture.md) for the ex
 
 - `src/tasks/`: synthetic starter files and unchanged Node test fixtures, plus hidden tests used only for scoring; the scripted policies carry predetermined candidate patches.
 - `src/harness/`: fresh temporary workspace per task; grep and TypeScript AST retrieval, Node syntax diagnostics, unified diffs, and fixture tests run in Node subprocesses. The code under test has its own process, separate from the assertions. Traces are saved as JSON. The comparison engine aligns shared tasks by ID and turns by array position.
+- `src/bench/`: challenge generators, grading, the model client and custom tasks. File challenges run in memory and never touch real files.
 - `src/server/` and `web/`: local HTTP API with a React/Vite interface; the server binds to loopback by default.
 - `tests/`: fixture, tool, replay, comparison, and HTTP integration tests. Run `npm test` and `npm run build` locally.
 

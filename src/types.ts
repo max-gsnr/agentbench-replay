@@ -1,5 +1,8 @@
 export type ConfigId = 'baseline-grep-v1' | 'ast-lsp-v2' | 'openai-compatible';
-export type ToolName = 'list_files' | 'read_file' | 'grep_search' | 'ast_chunk_search' | 'lsp_diagnostics' | 'apply_edit' | 'run_tests';
+export type ToolName = 'list_files' | 'read_file' | 'grep_search' | 'ast_chunk_search' | 'lsp_diagnostics' | 'apply_edit' | 'run_tests' |
+  'move_files' | 'submit' | 'invalid_reply';
+export type TaskType = 'find-file' | 'sort-files' | 'writing' | 'image' | 'coding';
+export type Difficulty = 'easy' | 'medium' | 'hard';
 export type Comparison = 'equal' | 'different' | 'unverified';
 
 export interface EvalTask {
@@ -13,6 +16,15 @@ export interface AgentConfig {
   provider?: 'scripted-replay' | 'openai-compatible';
   label: string;
   description: string;
+  /** Model name sent to the server, and the sampling temperature if one was set. */
+  model?: string;
+  temperature?: number;
+}
+/** A set of challenges. Runs with the same key faced exactly the same ones and can be ranked. */
+export interface Benchmark {
+  key: string;
+  name: string;
+  challenges: number;
 }
 export interface TraceTurn {
   step: number;
@@ -46,6 +58,10 @@ export interface TaskTrace {
   /** The visible tests pass on the final source and, if recorded, so do the hidden tests. */
   passed: boolean;
   hidden?: HiddenResult;
+  /** What the model was asked, for benchmark challenges. */
+  challenge?: { type: TaskType; difficulty: Difficulty; prompt: string };
+  /** Share of checks met, from 0 to 1. Passing needs all of them. */
+  score?: number;
   turns: TraceTurn[];
   tokens: number;
   cost: number;
@@ -57,6 +73,7 @@ export interface EvalRun {
   createdAt: string;
   /** Planned attempts at every task. Absent in older recordings, which have one. */
   attempts?: number;
+  benchmark?: Benchmark;
   /** One entry per attempt. Attempts at a task share its ID and keep the order they ran in. */
   tasks: TaskTrace[];
 }
@@ -64,6 +81,7 @@ export interface RunSummary {
   id: string;
   config: AgentConfig;
   createdAt: string;
+  benchmark?: Benchmark;
   taskCount: number;
   /** Attempts over all tasks, and how many of them passed. */
   attemptCount: number;

@@ -1,0 +1,39 @@
+{
+  "name": "My file finder",
+  "tasks": [
+    {
+      "id": "find-lease",
+      "type": "find-file",
+      "difficulty": "easy",
+      "prompt": "Find the lease for the apartment on Hill Road. Submit its path exactly as list_files shows it.",
+      "files": {
+        "home/lease-hill-road.txt": "LEASE\nAddress: 12 Hill Road",
+        "home/lease-lake-view.txt": "LEASE\nAddress: 3 Lake View",
+        "home/insurance.txt": "INSURANCE\nAddress: 12 Hill Road"
+      },
+      "answer": "home/lease-hill-road.txt"
+    },
+    {
+      "id": "sort-photos-and-bills",
+      "type": "sort-files",
+      "difficulty": "easy",
+      "prompt": "Move bills into the folder Bills and recipes into the folder Recipes. Submit when you are done.",
+      "files": {
+        "Inbox/a.txt": "Electricity bill for June",
+        "Inbox/b.txt": "Tomato soup: chop the onions first"
+      },
+      "locations": { "a.txt": "Bills", "b.txt": "Recipes" }
+    },
+    {
+      "id": "short-reply",
+      "type": "writing",
+      "difficulty": "medium",
+      "prompt": "Write a polite reply that declines a meeting on Friday and suggests Monday instead.",
+      "rules": [
+        { "kind": "includes", "text": "Monday" },
+        { "kind": "words", "min": 20, "max": 60 },
+        { "kind": "excludes", "text": "unfortunately" }
+      ]
+    }
+  ]
+}
